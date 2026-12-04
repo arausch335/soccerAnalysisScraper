@@ -1031,6 +1031,22 @@ class SeasonRunner:
 
     def _refresh_match_metrics(self,match):
         """Rebuild provider metrics from immutable raw responses for offline export."""
+        sofa_duels={}
+        if match.metadata.get('id_namespace','sofascore')=='sofascore':
+            key=f'lineups/{match.id}';path=self.cache.path('sofascore',key)
+            if path.is_file():
+                saved=read_json(path)
+                if saved.get('provider')!='sofascore' or saved.get('key')!=key:
+                    raise ValueError('sofascore export cache identity mismatch')
+                for side in ('home','away'):
+                    entries=saved['payload'].get(side,{}).get('players',[])
+                    ids=[entry['player']['id'] for entry in entries]
+                    if len(ids)!=len(set(ids)):raise ValueError('Duplicate cached Sofascore player ID')
+                    for entry in entries:
+                        stats=entry.get('statistics') or {}
+                        sofa_duels[side,entry['player']['id']]={k:stats[k] for k in
+                            ('duelWon','duelLost','aerialWon','aerialLost')
+                            if stats.get(k) is not None}
         decoded={}
         for provider,loader_class in (('fotmob',FotMobLoader),('whoscored',WhoScoredLoader)):
             relative=match.metadata.get('raw_response_files',{}).get(provider)
@@ -1046,9 +1062,12 @@ class SeasonRunner:
             decoded[provider]={str(entry['id']):entry for side in ('home','away')
                                for entry in current[side]['players']}
         standalone=match.metadata.get('id_namespace','sofascore')!='sofascore'
-        for lineup in match.lineups:
+        for side in ('home','away'):
+            lineup=getattr(match,side+'_lineup')
             if lineup is None:continue
             for appearance in lineup.players:
+                # Exact match/player IDs only; explicit cached zeros repair old checkpoints.
+                appearance.stats.raw.update(sofa_duels.get((side,appearance.player.id),{}))
                 providers=deepcopy(appearance.stats.raw.get('_providers',{}))
                 for provider,entries in decoded.items():
                     previous=providers.get(provider)

@@ -109,6 +109,30 @@ def number(value):
     return None
 
 
+def derive_duels(metrics):
+    """Derive only from explicit counts already decoded for this provider."""
+    won=metrics.get('total_duels_completed');lost=metrics.get('total_duels_lost')
+    attempted=metrics.get('total_duels_attempted')
+    if won is not None and lost is not None:
+        attempted=won+lost
+        metrics['total_duels_attempted']=attempted
+    elif attempted is not None:
+        if won is not None and lost is None and attempted>=won:
+            metrics['total_duels_lost']=attempted-won
+        elif lost is not None and won is None and attempted>=lost:
+            won=attempted-lost
+            metrics['total_duels_completed']=won
+    aerial_won=metrics.get('aerial_duels_completed')
+    aerial_attempted=metrics.get('aerial_duels_attempted')
+    if (won is not None and aerial_won is not None and won>=aerial_won
+            and attempted is not None and aerial_attempted is not None
+            and attempted>=aerial_attempted and won-aerial_won<=attempted-aerial_attempted):
+        for suffix,value in (('attempted',attempted-aerial_attempted),('completed',won-aerial_won)):
+            key='ground_duels_'+suffix
+            if metrics.get(key) is None:metrics[key]=value
+    return metrics
+
+
 def sofa_stats(raw):
     metrics={}
     for metric,(_,key,_,_,_) in SCALARS.items():
@@ -122,7 +146,7 @@ def sofa_stats(raw):
                 value=sum(values) if all(v is not None for v in values) else None
             else:value=number(raw.get(key))
             metrics[stem+'_'+suffix]=value
-    return metrics
+    return derive_duels(metrics)
 
 
 def fotmob_stats(player):
@@ -158,23 +182,26 @@ def fotmob_stats(player):
     for stem,(_,_,key,_) in PAIRS.items():
         metrics[stem+'_attempted']=number(raw.get(key,{}).get('total'))
         metrics[stem+'_completed']=number(raw.get(key,{}).get('value'))
-    won=number(raw.get('duel_won',{}).get('value'))
-    lost=number(raw.get('duel_lost',{}).get('value'))
-    # Missing losses are unknown, not zero. Keep an explicit partial pair.
-    metrics['total_duels_attempted']=won+lost if won is not None and lost is not None else None
+    # Keep an explicit duel_won total when supplied. Missing wins/losses remain
+    # unknown unless the other component and that same-provider total determine them.
     metrics['fotmob_fantasy_bonus']=number(raw.get('fantasy_points',{}).get('bonus'))
     accuracy=raw.get('shot_accuracy',{})
     numerator=number(accuracy.get('value'));denominator=number(accuracy.get('total'))
     metrics['fotmob_shot_accuracy']=(numerator/denominator
         if numerator is not None and denominator is not None and denominator>0 else None)
-    return raw,metrics
+    return raw,derive_duels(metrics)
 
 
 def synthesize(sofa_raw, providers, appeared, standalone=False):
     from models import AttemptCompletion
     available={} if standalone else {'sofascore':sofa_stats(sofa_raw)}
-    available.update({provider:entry['metrics'] for provider,entry in providers.items()})
+    available.update({provider:derive_duels(dict(entry['metrics']))
+                      for provider,entry in providers.items()})
     order=[p for p in ('sofascore','fotmob','whoscored') if p in available]
+    duel_keys=('total_duels_lost',*(stem+'_'+suffix for stem in
+        ('total_duels','aerial_duels','ground_duels') for suffix in ('attempted','completed')))
+    complete_duels=[p for p in order if all(available[p].get(k) is not None for k in duel_keys)]
+    duel_provider=complete_duels[0] if complete_duels else None
     metrics={};sources={};actions={};differences=[]
     names=set(SCALARS)|{'shots_inside_box','shots_outside_box'}
     for name in sorted(names):
@@ -186,11 +213,18 @@ def synthesize(sofa_raw, providers, appeared, standalone=False):
         full=[p for p in order if all(available[p].get(k) is not None for k in keys)]
         partial=[p for p in order if any(available[p].get(k) is not None for k in keys)]
         source=(full or partial or [None])[0] if appeared else None
+        if appeared and duel_provider and stem in ('total_duels','aerial_duels','ground_duels'):
+            source=duel_provider
         a,c=(available[source].get(k) for k in keys) if source else (None,None)
         action=AttemptCompletion(a,c)
         if appeared:actions[stem]=action
         for key,value in zip(keys,(a,c)):
             metrics[key]=value;sources[key]=source if value is not None else None
+        if stem=='total_duels':
+            # A scalar fallback must not pair another provider's losses with these wins.
+            lost=available[source].get('total_duels_lost') if source else None
+            metrics['total_duels_lost']=lost
+            sources['total_duels_lost']=source if lost is not None else None
     # Preserve comparable disagreements rather than averaging providers.
     for name,value in metrics.items():
         if value is None: continue
