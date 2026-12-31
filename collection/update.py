@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 import config
 from concordance.layout import compiled_root
 from fixtures import dataset as catalogue
+from fixtures.fotmob_review import supplement
 from fixtures.incremental import export_uncontested, without_disputes
 from fixtures.builder import COMPETITIONS as FIXTURES, current_season_start, _slug
 from providers import ProviderError
@@ -38,6 +39,8 @@ def options(argv):
     settings = config.UPDATES
     parser.add_argument('--fotmob', choices=('online','local'), default='online',
                         help='Use the provider or read response bodies from the season import folder')
+    parser.add_argument('--fotmob-review-dir', type=Path,
+                        help='Read partial extension fixture exports here instead of the season import folder')
     parser.add_argument('--fotmob-region', type=region, default=os.environ.get('FOTMOB_REGION','USA'))
     parser.add_argument('--refresh-cooldown', action='store_true',
                         help='Try one fresh FotMob league request during a local access pause')
@@ -71,6 +74,10 @@ def options(argv):
     parents = {c.parent or c.name for c in args.details}
     args.fixtures = [c for c in FIXTURES if (not args.competition or c.name in parents)
                      and args.start in catalogue.fixture_seasons.years(c,args.start,args.start)]
+    if args.fotmob_review_dir is not None:
+        args.fotmob_review_dir = args.fotmob_review_dir.expanduser().resolve()
+        if not args.fotmob_review_dir.is_dir():
+            parser.error('--fotmob-review-dir must be an existing folder')
     args.data_root = args.data_root.expanduser().resolve()
     args.dataset_root = args.dataset_root.expanduser().resolve()
     if args.dataset_root.name in ('spatial_dataset','raw_events_dataset'):
@@ -233,6 +240,14 @@ def collect(args, clients, report, save):
             save()
             print('Refreshing',comp.name,args.season,flush=True)
             feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=not args.reuse_schedules,blocked=blocked,active_update=True,progress=progress)
+            directory = getattr(args, 'fotmob_review_dir', None) or root/'_system/imports/fotmob'/args.season
+            reader = getattr(clients.get('fotmob'), 'review_event', None) if args.fotmob == 'local' else None
+            review = supplement(directory, comp, args.season, feeds, records, reader)
+            if review:
+                report.setdefault('fotmob_reviews', {})[comp.name] = review
+                print(f"  FotMob partial export: {review['visible']} IDs, {review['already_known']} known, "
+                      f"{review['added']} verified additions, {len(review['pending_ids'])} pending, "
+                      f"{review['rejected']} files rejected", flush=True)
             coverage.extend(records)
             report['schedule_gaps'].extend(f"{r['competition']} / {r['provider']}" for r in records
                                            if r['status'] not in ('complete','deferred'))

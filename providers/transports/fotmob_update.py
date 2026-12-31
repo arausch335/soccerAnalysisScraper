@@ -103,6 +103,24 @@ class UpdateFotMob(FotMobClient):
                 raise ProviderRequestError(f'FotMob HTTP {self.paused}', status_code=self.paused) from None
             raise
 
+    def review_event(self, mid, league, start):
+        """Only native, finished local matches can supplement a partial schedule."""
+        if self.client is not None or not (self.directory / f'match-{mid}.json').is_file():
+            return None
+        from fixtures.dataset import _validate
+        try:
+            body = self._get('matchDetails', {'matchId': mid})
+            general = body['general']
+            if str(general.get('parentLeagueId') or general.get('leagueId')) != str(league):
+                return None
+            event = FotMobLoader().decode(body)['event']
+            _validate([event], 'fotmob')
+            event.update(tournament={'qualificationOrPreliminary': False, 'uniqueTournament': {'id': league}},
+                         season={'id': start}, roundInfo={'round': None, 'name': None})
+            return event
+        except (ProviderError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, OSError):
+            return None
+
     def season_events(self, competition_id, season):
         rows = super().season_events(competition_id, season)
         if self.client is None:

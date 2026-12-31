@@ -115,4 +115,14 @@ For manual navigation, choose a league or All leagues and press **Click selected
 
 **Save visible JSON** downloads the rendered fixture links for the current view. Select a match and click through to review it. Scan and save each desired match tab separately. A match export contains visible team and player links and recognized left/right statistic rows. Unidentified schedule rows and timestamps without a timezone keep null values. Labels and links may include related teams or players, so verify them before use.
 
-These partial fotmob-visible-v1 files are for local review only. They do not represent complete rounds, schedules, lineups or shot maps. Keep them separate from the native FotMob importer. The review controls do not run on an API error or change the Python cooldown.
+### Partial FotMob exports in the normal update
+
+The updater looks for fotmob-review-fixtures-47.json and numbered Chrome copies in data/_system/imports/fotmob/2026-2027 by default, using the configured competition ID and season. To read exports directly from Downloads, run this PowerShell preview.
+
+```powershell
+python main.py --update --season 2026-2027 --competition "Premier League" --fotmob-review-dir "$HOME\Downloads" --preview
+```
+
+The fotmob_reviews section of latest.json counts known IDs and lists pending IDs. The updater deduplicates overlapping files and rejects wrong-season files and invalid or repeated IDs within a file. Visible labels alone cannot establish a kickoff, team identity or result. A partial export never replaces a schedule or clears a cooldown.
+
+With --fotmob local, a missing or partial domestic league feed can also use finished native match-<id>.json bodies in the normal season import folder. Each addition needs the correct league, a decoded match and a unique finished Sofascore fixture with matching kickoff, score and ordered team names. The normal reconciliation checks still apply. The schedule stays partial. Visible match review files cannot supply native lineups or player statistics. Remove --preview to run collection.
