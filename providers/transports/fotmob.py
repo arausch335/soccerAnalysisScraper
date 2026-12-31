@@ -51,7 +51,11 @@ class ExtensionFotMobClient(FotMobClient):
         status=result.get('status')
         if status!=200:
             error=ProviderRequestError('FotMob extension HTTP '+str(status),status_code=status,endpoint=endpoint)
-            if status in (401,403,429):PersistentGate(system_path(self.root,'safety'),'fotmob').block(error)
+            if status in (401,403,429):
+                if result.get('retryAfter'):
+                    from types import SimpleNamespace
+                    error.retry_after = self._retry_delay(SimpleNamespace(headers={'Retry-After':result['retryAfter']}), 0)
+                PersistentGate(system_path(self.root,'safety'),'fotmob').block(error)
             raise error
         payload=result.get('payload')
         if not isinstance(payload,dict):raise ProviderError('Invalid FotMob extension response')

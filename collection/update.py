@@ -39,6 +39,8 @@ def options(argv):
     parser.add_argument('--fotmob', choices=('online','local'), default='online',
                         help='Use the provider or read response bodies from the season import folder')
     parser.add_argument('--fotmob-region', type=region, default=os.environ.get('FOTMOB_REGION','USA'))
+    parser.add_argument('--refresh-cooldown', action='store_true',
+                        help='Try one fresh FotMob league request during a local access pause')
     parser.add_argument('--reuse-schedules', action='store_true',
                         help='Resume using complete cached schedules. Missing feeds still refresh.')
     parser.add_argument('--season', default=settings['season'], help='auto, 2026/27 or 2026-2027')
@@ -55,6 +57,8 @@ def options(argv):
     schedule.add_argument('--remove-schedule',action='store_const',dest='schedule',const='remove')
     schedule.add_argument('--scheduled',action='store_const',dest='schedule',const='run',help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.refresh_cooldown and (args.maps_only or args.fotmob!='online' or args.dashboard or args.schedule):
+        parser.error('--refresh-cooldown requires a manual online update or preview')
     if args.maps_only and args.spatial=='fast':
         parser.error('Choose standard or all for --maps-only')
     current = current_season_start()
@@ -91,7 +95,8 @@ def clients_for(stack, args):
     clients = {name:stack.enter_context(factory(root,name)) for name,factory in (
         ('sofascore',create_sofascore_client),('whoscored',create_whoscored_client))}
     online = stack.enter_context(create_fotmob_client(root,'fotmob')) if args.fotmob=='online' and not args.maps_only else None
-    clients['fotmob'] = UpdateFotMob(online, root/'_system/imports/fotmob'/args.season, args.fotmob_region)
+    clients['fotmob'] = UpdateFotMob(online, root/'_system/imports/fotmob'/args.season, args.fotmob_region,
+                                     retry_pending=args.refresh_cooldown)
     return clients
 
 

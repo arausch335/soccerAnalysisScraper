@@ -99,3 +99,9 @@ When two Sofascore fixtures claim the same WhoScored or FotMob match, the increm
 Each online lookup checks the API transport first. Valid cached data can satisfy a lookup without network traffic. An eligible API failure can use the connected extension for that lookup only. Authentication denials, rate limits and active cooldowns stop fallback. The local JSON mode stays offline for FotMob.
 
 Soccer Collector 0.8.4 and the Python client set Accept and Priority. Refresh requests include Cache-Control and Pragma for revalidation. The existing session or browser supplies language and browser-specific headers. Do not copy cookies, signed headers or browser captures into configuration.
+
+## Manual FotMob cooldown check
+
+Run `python main.py --update --refresh-cooldown --reuse-schedules` for one fresh FotMob league API check during a local 401/403 pause. Add `--preview --competition "Premier League"` to check a single schedule without collecting match details. Normal updates never request this exception. Cached schedules for other feeds remain eligible for reuse.
+
+The check keeps normal request spacing, 429 limits and recorded server retry deadlines. Older versions stored only a combined deadline. For legacy 401/403 records with up to 24 hours remaining the command treats that deadline as local. A valid season directory clears the old pause if unchanged. A new denial renews the pause. No request is made if rate-limited or a recorded server deadline is still active. Run manually after stopping any active collector.

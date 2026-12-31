@@ -369,6 +369,8 @@ def schedules(root, clients, competition, start, *, offline=False, refresh=False
                 scope_details = json.loads(path.read_text(encoding='utf-8')).get('scope_details',{})
                 if scope_details.get('deferred') and requirements.domestic_phase(competition.name,start,result.get('sofascore',[]),at)!='not_yet_required':
                     reusable=False
+            if active_update and provider == 'fotmob' and getattr(clients.get(provider), 'retry_pending', False) is True:
+                reusable = False
             if reusable and not refresh:
                 pass
             else:

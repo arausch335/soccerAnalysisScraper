@@ -31,7 +31,8 @@ def _fields(pairs):
 class UpdateFotMob(FotMobClient):
     refresh_cache = False
 
-    def __init__(self, client, directory, country):
+    def __init__(self, client, directory, country, *, retry_pending=False):
+        self.retry_pending = retry_pending and client is not None
         self.client = client
         self.directory = Path(directory)
         self.country = region(country)
@@ -89,6 +90,12 @@ class UpdateFotMob(FotMobClient):
             return clean
         self.client.refresh_cache = self.refresh_cache
         try:
+            if endpoint == 'leagues' and self.retry_pending:
+                self.retry_pending = False
+                print('FotMob: checking API access once with a fresh league request.', flush=True)
+                body = self.client.http.retry_league(params)
+                print('FotMob: league access confirmed.', flush=True)
+                return body
             return self.client.get(endpoint, params)
         except ProviderRequestError as exc:
             if exc.status_code in (401, 403, 429):

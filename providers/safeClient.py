@@ -27,6 +27,7 @@ class PersistentGate:
                 or not math.isfinite(value) for value in (min_delay,max_delay))
                 or not 0 <= min_delay <= max_delay):
             raise ValueError('request delays must be finite and 0 <= min_delay <= max_delay')
+        self._retry_state = None
         self.min_delay = min_delay
         self.max_delay = max_delay
         self.path = Path(directory) / (provider + '.json')
@@ -53,7 +54,8 @@ class PersistentGate:
             with self.lock:
                 state = self.read()
                 now = time.time()
-                if state.get('blocked_until', 0) > now:
+                retry = endpoint == 'leagues' and self._retry_state == state
+                if state.get('blocked_until', 0) > now and not retry:
                     raise ProviderRequestError(
                         f"Provider paused until {state['blocked_until']} UTC epoch: {state.get('reason')}",
                         endpoint=endpoint, status_code=self._blocked_status(state))
@@ -65,6 +67,7 @@ class PersistentGate:
                             traffic.get('last_request',0) + self.min_delay)
                 delay = ready - now
                 if delay <= 0:
+                    self._retry_state = None
                     # Rewrite only the pacing timestamp. This also discards the
                     # retired batch_count/rest_until fields from older state.
                     atomic_json(
@@ -80,7 +83,9 @@ class PersistentGate:
         seconds = max(seconds, getattr(error, 'retry_after', 0))
         with self.lock:
             state = self.read()
-            state.update(blocked_until=max(state.get('blocked_until', 0), time.time() + seconds),
+            now = time.time()
+            state.update(server_until=max(state.get('server_until', 0), now + getattr(error, 'retry_after', 0)),
+                         blocked_until=max(state.get('blocked_until', 0), now + seconds),
                          reason=str(error),status_code=error.status_code)
             atomic_json(self.path, state)
 
@@ -158,7 +163,31 @@ class SafeSofaScoreClient(CachedTransport, SofaScoreClient):
 
 
 class SafeFotMobClient(CachedTransport, FotMobClient):
-    pass
+    def retry_league(self, params):
+        """Allow a single paced API check without deleting the saved pause first."""
+        gate = self.request_gate
+        with gate.lock:
+            state = gate.read()
+            now = time.time()
+            if (state.get('status_code') in (401, 403)
+                    and state.get('server_until', 0) <= now
+                    and now < state.get('blocked_until', 0) <= now + 86400):
+                gate._retry_state = state
+        refresh, attempts = self.refresh_cache, self.max_retries
+        try:
+            self.refresh_cache, self.max_retries = True, 1
+            body = self.get('leagues', params)
+            if not isinstance(body.get('allAvailableSeasons'), list) or not body['allAvailableSeasons']:
+                raise ProviderRequestError('FotMob retry returned no season directory')
+            with gate.lock:
+                if state and gate.read() == state:
+                    remaining = {k:v for k,v in state.items()
+                                 if k not in ('blocked_until','server_until','status_code','reason')}
+                    atomic_json(gate.path, remaining)
+            return body
+        finally:
+            gate._retry_state = None
+            self.refresh_cache, self.max_retries = refresh, attempts
 
 
 class SafeWhoScoredClient(CachedTransport, WhoScoredClient):
