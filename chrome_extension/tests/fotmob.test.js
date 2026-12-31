@@ -36,3 +36,18 @@ test('FotMob profile lookup uses the read-only player endpoint',async()=>{
   const result=await fotmobPageOperation({endpoint:'playerData',params:{id:77}});
   assert.equal(result.payload.id,'77');assert.equal((await fotmobPageOperation({endpoint:'playerData',params:{id:'../77'}})).ok,false);
 });
+
+test('FotMob refresh sets only approved headers and ignores supplied headers',async()=>{
+  globalThis.location={href:'https://www.fotmob.com/all-leagues',protocol:'https:',hostname:'www.fotmob.com'};
+  for (const refresh of [true,false]) {
+    let sent;
+    globalThis.fetch=async (url,options)=>{
+      sent=options.headers;
+      return {status:200,headers:{get:()=>null},text:async()=>'{}'};
+    };
+    await fotmobPageOperation({endpoint:'leagues',params:{id:47},refresh,headers:{unexpected:'unused'}});
+    const expected={Accept:'*/*',Priority:'u=1, i'};
+    if (refresh) Object.assign(expected,{'Cache-Control':'no-cache',Pragma:'no-cache'});
+    assert.deepEqual(sent,expected);
+  }
+});

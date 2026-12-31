@@ -44,7 +44,7 @@ class ExtensionFotMobClient(FotMobClient):
         if self.bridge is None:
             from .bridge import acquire_bridge
             self.bridge,self._owns_bridge=acquire_bridge(report=self.report,connect_timeout=self.settings['manual_wait_seconds'],diagnostics_dir=system_path(self.root,'extension_diagnostics')/'collector')
-        result=self.bridge.request('fotmob',{'endpoint':endpoint,'params':params,'timeout_ms':self.settings['timeout_seconds']*1000,'manual_wait_ms':self.settings['manual_wait_seconds']*1000},timeout=self.settings['timeout_seconds']+self.settings['manual_wait_seconds']+15)
+        result=self.bridge.request('fotmob',{'endpoint':endpoint,'refresh':bool(self.refresh_cache),'params':params,'timeout_ms':self.settings['timeout_seconds']*1000,'manual_wait_ms':self.settings['manual_wait_seconds']*1000},timeout=self.settings['timeout_seconds']+self.settings['manual_wait_seconds']+15)
         self.network_requests+=1
         source=urlsplit(result.get('source_url',''))
         if source.scheme!='https' or source.netloc!='www.fotmob.com':raise ProviderError('FotMob extension left the intended website')
@@ -75,14 +75,22 @@ class FotMobTransport(FotMobClient):
         try:self.extension.close()
         finally:self.http.close();self._closed=True
     def _call(self,method,*args):
-        switched=False
-        if self.active=='http':
-            self.http.refresh_cache=self.refresh_cache
-            try:return getattr(self.http,method)(*args)
-            except (ProviderError,ValueError) as exc:
-                if self.offline or getattr(exc,'status_code',None) in (400,401,403,404,429):raise
-                self.active='extension';switched=True;self.report('FotMob API unavailable; switching to the connected extension for this run.',flush=True)
-        self.extension.refresh_cache=self.refresh_cache or switched
+        # A temporary failure affects only this lookup. The HTTP cache and
+        # provider cooldown still apply before any new network request.
+        self.active='http'
+        self.http.refresh_cache=self.refresh_cache
+        try:
+            return getattr(self.http,method)(*args)
+        except (ProviderError,ValueError) as exc:
+            status=getattr(exc,'status_code',None)
+            if self.offline or status in (400,401,403,404,429):
+                raise
+            if getattr(getattr(self.http,'request_gate',None),'is_blocked',False) is True:
+                raise
+            self.active='extension'
+            self.report('FotMob API unavailable. Trying the extension for this lookup.',flush=True)
+        # A rejected cached response must not be read again by the fallback.
+        self.extension.refresh_cache=True
         return getattr(self.extension,method)(*args)
     def _get(self,endpoint,params=None):return self._call('get',endpoint,params)
     def seasons(self,competition_id):return self._call('seasons',competition_id)

@@ -17,6 +17,13 @@ class FotMobClient(HttpClient):
     BASE_URL = 'https://www.fotmob.com/api/data'
     REFERER = 'https://www.fotmob.com/'
 
+    def _request_options(self):
+        # Locale and browser-managed defaults come from the existing session.
+        headers = {'Accept': '*/*', 'Priority': 'u=1, i'}
+        if getattr(self, 'refresh_cache', False):
+            headers.update({'Cache-Control': 'no-cache', 'Pragma': 'no-cache'})
+        return {'headers': headers}
+
     def league(self, competition_id, season=None):
         params = {'id':competition_id, 'ccode3':'USA'}
         if season is not None:

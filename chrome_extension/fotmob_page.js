@@ -8,7 +8,14 @@ export async function fotmobPageOperation(args) {
   if (('matchId' in params && !/^\d+$/.test(String(params.matchId))) || ('id' in params && !/^\d+$/.test(String(params.id))) || ('date' in params && !/^\d{8}$/.test(params.date))) return {ok:false,error:'Invalid FotMob identifier.'};
   const timer=new AbortController();const timeout=setTimeout(()=>timer.abort(),Math.min(60000,args.timeout_ms || 30000));
   try {
-    const response=await fetch('/api/data/'+args.endpoint+'?'+new URLSearchParams(params),{credentials:'same-origin',signal:timer.signal});
+    const headers = {Accept:'*/*', Priority:'u=1, i'};
+    if (args.refresh === true) {
+      headers['Cache-Control'] = 'no-cache';
+      headers.Pragma = 'no-cache';
+    }
+    const response=await fetch('/api/data/'+args.endpoint+'?'+new URLSearchParams(params),{
+      credentials:'same-origin',signal:timer.signal,headers
+    });
     const text=await response.text();
     let payload;try {payload=JSON.parse(text);} catch (_) {return {ok:true,status:response.status===200?403:response.status,verification:true,source_url};}
     return {ok:true,status:response.status,payload,source_url,retryAfter:response.headers.get('Retry-After')};

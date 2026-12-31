@@ -153,6 +153,10 @@ class HttpClient:
         from .networkSettings import redact
         return redact(exc)
 
+    def _request_options(self):
+        """Per-request overrides without mutating the shared session."""
+        return {}
+
     def _request(self, endpoint: str, params: dict | None = None):
         if self._closed:
             raise ProviderError("Client is closed")
@@ -165,7 +169,7 @@ class HttpClient:
             response = None
             try:
                 self.network_requests += 1
-                response = self.session.get(url, params=params, timeout=self.timeout)
+                response = self.session.get(url, params=params, timeout=self.timeout, **self._request_options())
             except requests.exceptions.RequestException as exc:
                 if attempt + 1 == self.max_retries:
                     raise ProviderRequestError(

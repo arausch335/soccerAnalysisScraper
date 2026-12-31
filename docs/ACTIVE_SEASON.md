@@ -93,3 +93,9 @@ Missing files remain gaps. An earlier saved schedule can still supply fixture ID
 For an immediate retry after schedule discovery, run `python main.py --update --reuse-schedules`. This accepts complete saved schedules, including older ones. Missing or incomplete feeds can still make network requests. Omit the flag on subsequent regular updates to discover newly finished games.
 
 When two Sofascore fixtures claim the same WhoScored or FotMob match, the incremental update preserves previously published links and excludes the disputed fixtures and provider match from this pass. Other fixtures continue. The dashboard shows the IDs under gaps. The `fixture_conflicts` list in `data/_system/updates/latest.json` records each candidate's competition, season, teams, kickoff, status and provider check. A run with conflicts remains incomplete and returns code 2. Review the candidate rows before changing any saved links. A regular refresh checks the conflict again. If every refreshed fixture is disputed, the update stops without publishing an empty batch.
+
+### FotMob request order
+
+Each online lookup checks the API transport first. Valid cached data can satisfy a lookup without network traffic. An eligible API failure can use the connected extension for that lookup only. Authentication denials, rate limits and active cooldowns stop fallback. The local JSON mode stays offline for FotMob.
+
+Soccer Collector 0.8.4 and the Python client set Accept and Priority. Refresh requests include Cache-Control and Pragma for revalidation. The existing session or browser supplies language and browser-specific headers. Do not copy cookies, signed headers or browser captures into configuration.
