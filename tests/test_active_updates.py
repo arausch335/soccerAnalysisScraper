@@ -198,3 +198,16 @@ def test_archive_keeps_legacy_copy_but_manifest_counts_qualifier_once(tmp_path,p
     assert result['total']==result['selected']==1
     assert json.loads(next(dest.glob('*manifest.json')).read_text())['seasons'][0]['competition']==qualification
     assert ResponseCache(root/parent/season/'raw').path(provider,key).is_file()
+
+
+def test_fixture_pause_preserves_status_and_redacts_url(tmp_path):
+    args = opts(tmp_path, '--preview')
+
+    def denied(*args, blocked, **kwargs):
+        blocked['fotmob'] = 'FotMob extension HTTP 403 https://example.com/private'
+        return {}, []
+
+    with patch.object(catalogue, 'schedules', denied):
+        with pytest.raises(update.ProviderError, match='FotMob extension HTTP 403') as error:
+            update.collect(args, {}, {'schedule_gaps': []}, lambda: None)
+    assert 'private' not in str(error.value)

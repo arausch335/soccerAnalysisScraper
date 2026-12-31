@@ -557,8 +557,12 @@ async function waitForProvider(s,accept) {
 export async function executeFotmob(s,args) {
   const initial=await selectedTab(s);
   if (!['leagues','matchDetails','matches','playerData'].includes(args.endpoint)) throw new Error('Unknown FotMob endpoint.');
-  if (!fotmobUrl(initial.url)) await chrome.tabs.update(s.tabId,{url:'https://www.fotmob.com/'});
-  await waitForProvider(s,fotmobUrl);
+  const league = args.endpoint === 'leagues';
+  const accepts = url => fotmobUrl(url) && (!league || ['/all-leagues','/all-leagues/'].includes(new URL(url).pathname));
+  if (!accepts(initial.url)) {
+    await chrome.tabs.update(s.tabId,{url:league ? 'https://www.fotmob.com/all-leagues' : 'https://www.fotmob.com/'});
+  }
+  await waitForProvider(s,accepts);
   const frames=await chrome.scripting.executeScript({target:{tabId:s.tabId},world:'MAIN',func:fotmobPageOperation,args:[args]});
   return frames.find(f=>f.frameId===0)?.result || {ok:false,error:'FotMob returned no page data.'};
 }

@@ -561,3 +561,21 @@ test('WhoScored retries a detached frame without reading another document',async
  const result=await execute({tabId:1},{id:'retry-frame',action:'whoscored',args:{kind:'text',endpoint:'matches/11/live'}});
  assert.equal(result.status,200);assert.equal(attempts,2);
 });
+
+test('league discovery and season requests share the All Leagues tab and report denials',async()=>{
+  for (const start of ['https://www.sofascore.com/', 'https://www.fotmob.com/', 'https://www.fotmob.com/all-leagues/']) {
+    let url=start;
+    const moves=[];
+    chrome.tabs.get=async()=>({id:1,url,status:'complete'});
+    chrome.tabs.update=async(id,change)=>{assert.equal(id,1);url=change.url;moves.push(url);};
+    chrome.scripting.executeScript=async request=>{
+      assert.match(url,/^https:\/\/www\.fotmob\.com\/all-leagues\/?$/);
+      assert.equal(request.args[0].endpoint,'leagues');
+      return [{frameId:0,result:{ok:true,status:request.args[0].params.season ? 403 : 200,source_url:url}}];
+    };
+    const lookup=params=>execute({tabId:1},{id:'league',action:'fotmob',args:{endpoint:'leagues',params}});
+    assert.equal((await lookup({id:47})).status,200);
+    assert.equal((await lookup({id:47,season:'2026/2027'})).status,403);
+    assert.deepEqual(moves,start.endsWith('/all-leagues/') ? [] : ['https://www.fotmob.com/all-leagues']);
+  }
+});

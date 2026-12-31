@@ -181,7 +181,9 @@ def collect(args, clients, report, save):
             report['schedule_gaps'].extend(f"{r['competition']} / {r['provider']}" for r in records
                                            if r['status'] not in ('complete','deferred'))
             if blocked:
-                raise ProviderError('Provider paused during fixture refresh: '+', '.join(blocked))
+                from .reporting import redact
+                reasons = ', '.join(f'{name} ({redact(error)[:240]})' for name,error in blocked.items())
+                raise ProviderError('Provider paused during fixture refresh: '+reasons)
             if feeds and any(r['provider']=='sofascore' and r['status']=='complete' for r in records):
                 schedules[comp.name] = feeds
         if not schedules:
