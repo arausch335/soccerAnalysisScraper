@@ -105,3 +105,12 @@ Soccer Collector 0.8.4 and the Python client set Accept and Priority. Refresh re
 Run `python main.py --update --refresh-cooldown --reuse-schedules` for one fresh FotMob league API check during a local 401/403 pause. Add `--preview --competition "Premier League"` to check a single schedule without collecting match details. Normal updates never request this exception. Cached schedules for other feeds remain eligible for reuse.
 
 The check keeps normal request spacing, 429 limits and recorded server retry deadlines. Older versions stored only a combined deadline. For legacy 401/403 records with up to 24 hours remaining the command treats that deadline as local. A valid season directory clears the old pause if unchanged. A new denial renews the pause. No request is made if rate-limited or a recorded server deadline is still active. Run manually after stopping any active collector.
+
+
+### FotMob page review (Soccer Collector 0.8.5)
+
+For permitted manual review, open www.fotmob.com in a separate tab and expand **FotMob page review** in the popup. No Python connection is needed. Choose a league or All leagues and press **Click selected**. After navigation, reopen the popup or press **Scan page**. Choose Fixtures, check the season on the site, and scan again. Expand countries and change seasons directly on FotMob.
+
+**Save visible JSON** downloads the rendered fixture links for the current view. Select a match and click through to review it. Scan and save each desired match tab separately. A match export contains visible team and player links and recognized left/right statistic rows. Missing numeric match fragments and missing timezone-qualified timestamps stay null. Labels and links may include related teams or players, so verify them before use.
+
+These partial fotmob-visible-v1 files are for local review only. They do not represent complete rounds, schedules, lineups or shot maps. Keep them separate from the native FotMob importer. The review controls do not run on an API error or change the Python cooldown.

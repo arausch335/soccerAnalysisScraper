@@ -22,3 +22,95 @@ export async function fotmobPageOperation(args) {
   } catch (error) {return {ok:false,error:error.message,source_url};}
   finally {clearTimeout(timeout);}
 }
+
+// Self-contained for chrome.scripting. Each invocation acts on the rendered page only.
+export function fotmobVisiblePage(action, selection) {
+  const origin = 'https://www.fotmob.com';
+  if (location.origin !== origin) return {error:'Open www.fotmob.com first.'};
+  if (/access denied|verify you are human|just a moment|too many requests|forbidden|checking your browser/i
+      .test(document.title + '\n' + document.body.innerText.slice(0, 1500))) {
+    return {error:'FotMob access check. Navigation stopped.'};
+  }
+  const clean = value => (value || '').replace(/\s+/g,' ').trim().slice(0,150);
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+    && !el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[disabled]');
+  const find = selector => [...document.querySelectorAll(selector)].filter(visible);
+  const path = url => url.pathname.replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/)/i,'').replace(/\/$/,'');
+  const id = url => /^#\d+$/.test(url.hash) ? url.hash.slice(1) : null;
+  const current = path(location);
+  const league = current.match(/^\/leagues\/(\d+)\/([^/]+)/);
+  const match = current.startsWith('/matches/');
+  const fixtures = league?.[2] === 'fixtures';
+  const season = find('select[id^="seasons-dropdown"]')[0]?.selectedOptions[0]?.textContent?.trim();
+  const seasonLabel = /^\d{4}(\/\d{4})?$/.test(season) ? season : null;
+  const page = [current,id(location),seasonLabel].join('|');
+  const choices = new Map(), games = new Map(), entities = new Map();
+  function add(key,label,element) {
+    if (label && !choices.has(key)) choices.set(key,{label,element});
+  }
+  for (const el of find('a[href],button,[role="tab"]')) {
+    const label = clean(el.getAttribute('aria-label') || el.innerText);
+    let url;
+    if (el.href) {
+      try { url = new URL(el.href); } catch { continue; }
+      if (url.origin !== origin || url.username || url.password) continue;
+    }
+    const route = url && path(url);
+    if (match) {
+      const entity = route?.match(/^\/(players|teams)\/(\d+)(?:\/|$)/);
+      if (entity && label) entities.set(entity[0],{type:entity[1],id:entity[2],label});
+      if ((!route || (route === current && id(url) === id(location))) &&
+          /^(match facts|stats|lineups?|shot ?map|player stats)$/i.test(label)) {
+        add('tab:'+label,label,el);
+      }
+    } else if (fixtures) {
+      if (route?.startsWith('/matches/') && label) {
+        const matchId = id(url);
+        const key = 'game:' + route + '#' + (matchId || '') + ':' + label;
+        add(key,label,el);
+        const time = el.querySelector('time[datetime]')?.dateTime;
+        games.set(key,{matchId,label,time:time && /T.*(Z|[+-]\d\d:\d\d)$/i.test(time) && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : null});
+      } else if (/^by (date|round|team)$/i.test(label) && (!route || route === current)) {
+        add('group:'+label,label,el);
+      }
+    } else if (league) {
+      if (route?.startsWith('/leagues/'+league[1]+'/fixtures/') || (!url && /^fixtures$/i.test(label))) {
+        add('fixtures','Fixtures',el);
+      }
+    } else if (route === '/all-leagues' || (!url && /^all leagues$/i.test(label))) {
+      add('all','All leagues',el);
+    } else if (/^\/leagues\/\d+\/overview\//.test(route)) {
+      add(route,label,el);
+    }
+  }
+  if (action === 'list') {
+    return {page,season:seasonLabel,choices:Array.from(choices,([key,{label}])=>({key,label})),
+      kind:fixtures ? 'fixtures' : match ? 'match' : null};
+  }
+  if (selection?.page !== page) return {error:'Page changed. Scan again.'};
+  if (action === 'click') {
+    const target = choices.get(selection.key);
+    if (!target) return {error:'Selection changed. Scan again.'};
+    target.element.click();
+    return {clicked:true};
+  }
+  if (action !== 'export') return {error:'Unknown action.'};
+  const base = {schema:'fotmob-visible-v1',partial:true,capturedAt:new Date().toISOString()};
+  if (fixtures && games.size) {
+    return {data:{...base,kind:'fixtures',leagueId:league[1],season:seasonLabel,fixtures:[...games.values()]}};
+  }
+  if (match) {
+    const stats = new Map();
+    for (const row of find('li,tr,[role="row"],[class*="StatRow"],[class*="StatItem"]')) {
+      const parts = row.innerText.split(/[\n\t]+/).map(clean).filter(Boolean);
+      const numeric = v => /^[\d.,% +/()-]+$/.test(v);
+      if (parts.length === 3 && numeric(parts[0]) && numeric(parts[2]) &&
+          /^[a-z][a-z ()\-0-9.]{1,60}$/i.test(parts[1])) {
+        stats.set(parts.join('|'),{label:parts[1],left:parts[0],right:parts[2]});
+      }
+    }
+    if (entities.size || stats.size) return {data:{...base,kind:'match',matchId:id(location),
+      links:[...entities.values()],stats:[...stats.values()]}};
+  }
+  return {error:'No supported data visible. Wait for the view to load and scan again.'};
+}
