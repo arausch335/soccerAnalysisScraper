@@ -102,10 +102,19 @@ def main(argv=None):
                         help='Competition to include. Repeat to select several.')
     parser.add_argument('--season', action='append', default=[], type=season_label,
                         help='Season to include. Repeat to select several.')
+    parser.add_argument('--incremental', action='store_true', help='Add or refresh files in a managed export')
     args = parser.parse_args(argv)
     try:
         competitions = {re.sub(r'[^a-z0-9]+', '-', competition_by_name(name).name.lower()).strip('-')
                         for name in args.competition}
+        if args.incremental:
+            from .updateExports import publish
+            scope = {(p.parent.name,p.name) for base in (args.data_root, *(args.data_root/name for name in LEGACY_SUBTREES))
+                     for p in base.glob('*/*') if re.fullmatch(r'\d{4}-\d{4}',p.name)
+                     and (not competitions or p.parent.name in competitions) and (not args.season or p.name in args.season)}
+            result = publish(args.data_root,args.output,'whoscored',scope)
+            print(result)
+            return 2 if result['invalid'] or not result['selected'] else 0
         manifest = package_raw_events(args.data_root, args.output, competitions=competitions,
                                       seasons=set(args.season))
     except (OSError, ValueError) as exc:

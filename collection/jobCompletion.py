@@ -47,7 +47,7 @@ class CompletionStore:
     def register(self,db,job):
         # Recover hashes written before contexts were stored, including the old
         # fast requirement for momentum. Never remove or rewrite old decisions.
-        for spatial in ('fast','all'):
+        for spatial in ('fast','standard','all'):
             from config.workerPlan import requested_resources
             resources=requested_resources(job.collection_types,spatial)
             for required in (resources,sorted(set(resources)|{'momentum'})):
@@ -80,6 +80,9 @@ class CompletionStore:
         history=[{**contexts.get(row['configuration'],{}),**row} for row in rows[-200:]]
         return {'decisions':current,'history':history,'completed':completed,'configurations':contexts,'revision':rows[-1]['id'] if rows else 0}
     def freeze(self,job,summary,revision):
+        from fixtures.builder import current_season_start
+        if int(job.as_dict()['season'][:4]) == current_season_start():
+            return False
         if summary.get('frozen') or not summary.get('done') or summary.get('configuration')!=configuration(job):return False
         with self.connect() as db:
             self.register(db,job);db.commit()
@@ -120,7 +123,9 @@ class CompletionStore:
 def assess(job,records,schedules,history,decisions=None):
     signature=configuration(job);state=decisions or {};decisions=scoped_decisions(job,state)
     frozen=state.get('completed',{}).get(signature)
-    if frozen:
+    from fixtures.builder import current_season_start
+    active = int(job.as_dict()['season'][:4]) == current_season_start()
+    if frozen and not active:
         closure=decisions.get('|'.join((signature,'','_season')),{})
         return {**frozen,'frozen':True,'closed':closure.get('action')=='close','state':'done','review':[],'remaining':{}}
 

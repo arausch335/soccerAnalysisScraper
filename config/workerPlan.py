@@ -31,7 +31,8 @@ def requested_resources(types,spatial):
     result=set()
     if set(types)&{'combined','sofascore'}:
         result.update(('sofascore_stats','match_statistics','incidents'))
-        if spatial!='fast':result.add('momentum')
+        if spatial=='standard':result.update(('average_positions','shotmaps'))
+        if spatial=='all':result.add('momentum')
         if spatial=='all':result.update(('average_positions','heatmaps','shotmaps','action_maps'))
     if 'combined' in types:result.update(('whoscored_stats','fotmob_enrichment'))
     if set(types)&{'combined','whoscored_events'}:result.add('whoscored_events')
@@ -138,7 +139,7 @@ def load_plan(path=None):
             types=config._strings(assignment['collection_types'],'assignment collection_types')
             if set(types)-TYPES or {'combined','sofascore'}<=set(types):raise config.ConfigError('Invalid assignment collection types')
             spatial=assignment['spatial_capture']
-            if spatial not in ('fast','all'):raise config.ConfigError('Assignment spatial_capture must be fast or all')
+            if spatial not in ('fast','standard','all'):raise config.ConfigError('Assignment spatial_capture must be fast, standard or all')
             competitions=[competition_by_name(v).name for v in config._strings(assignment['competitions'],'assignment competitions')]
             seasons=[season_key(v) for v in config._strings(assignment['seasons'],'assignment seasons')]
             for competition in competitions:

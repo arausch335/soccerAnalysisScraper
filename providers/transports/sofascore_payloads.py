@@ -32,7 +32,7 @@ def validate_payload(endpoint,payload):
     for suffix,fields in required:
         if endpoint.endswith('/'+suffix) and any(field not in payload for field in fields):
             raise ValueError(f'Sofascore browser response missing {fields}')
-    if endpoint.endswith('/rating-breakdown') and not any(k in payload for k in ('passes','dribbles','carries','defending')):
+    if endpoint.endswith('/rating-breakdown') and not any(isinstance(payload.get(k),list) for k in ('passes','dribbles','carries','defending','defensive','ball-carries')):
         raise ValueError('Sofascore action maps missing')
     return payload
 

@@ -42,3 +42,4 @@ ensemble_data/*
 !ensemble_data/workers/
 ensemble_data/workers/*
 !ensemble_data/workers/README.md
+spatial_dataset/

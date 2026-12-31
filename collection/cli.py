@@ -22,6 +22,7 @@ from storage.pandasStore import atomic_json
 
 SPATIAL_CAPTURE_MODES = {
     'fast': (),
+    'standard': ('average_positions','shotmap'),
     'all': SPATIAL_ENDPOINTS,
 }
 

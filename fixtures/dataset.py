@@ -189,7 +189,7 @@ def _who_paths(client, competition, start=None):
     return sorted(paths)
 
 
-def _who_events(client, competition, start, baseline, *, cache_root=None, refresh=False, progress=None, at=None):
+def _who_events(client, competition, start, baseline, *, cache_root=None, refresh=False, progress=None, at=None, active_update=False):
     season = f'{start}/{start + 1}'
     events, errors = {}, []
     client.fixture_scope = {'competition':competition.name,'season':season,'stages':[]}
@@ -198,6 +198,18 @@ def _who_events(client, competition, start, baseline, *, cache_root=None, refres
     # COVID-delayed seasons can extend into the following summer.
     months = sorted(set(months_between(baseline)) | {
         f'{year}{month:02d}' for year, values in ((start, range(6,13)), (start+1, range(1,7))) for month in values})
+
+    def refresh_month(cache,month):
+        if not refresh:return False
+        if not active_update or not cache or not cache.is_file():return True
+        # Revisit months with newly played fixtures even after a long gap.
+        # Recheck older stages weekly for late additions and ID corrections.
+        stamp=cache.stat().st_mtime
+        current=requirements.instant(at)
+        if current.timestamp()-stamp>=7*86400 or month==current.strftime('%Y%m'):return True
+        return any(e['startTimestamp']>=stamp and datetime.fromtimestamp(
+            e['startTimestamp'],timezone.utc).strftime('%Y%m')==month for e in baseline
+            if e['status']['type']=='finished')
 
     def failed(exc):
         if getattr(exc, 'status_code', None) in (401,403,429):
@@ -225,7 +237,7 @@ def _who_events(client, competition, start, baseline, *, cache_root=None, refres
                         cache=(Path(cache_root)/'_system/fixtures/whoscored_months'/_slug(competition.name)/season_label(start)/str(stage)/(month+'.json')) if cache_root is not None else None
                         expected={'format':'soccer-whoscored-month-v1','season_path':found_season['path'],
                                   'stage':stage,'month':month}
-                        saved=json.loads(cache.read_text(encoding='utf-8')) if cache is not None and cache.is_file() and not refresh else None
+                        saved=json.loads(cache.read_text(encoding='utf-8')) if cache is not None and cache.is_file() and not refresh_month(cache,month) else None
                         if saved is not None:
                             if any(saved.get(k)!=v for k,v in expected.items()):raise ValueError('WhoScored month checkpoint identity differs')
                             monthly=saved['matches']
@@ -337,7 +349,7 @@ def _fotmob_events(client, competition, start, *, progress=None, baseline=(), at
 
 
 def schedules(root, clients, competition, start, *, offline=False, refresh=False,
-              blocked=None, progress=None, at=None):
+              blocked=None, progress=None, at=None, active_update=False):
     """Checkpoints are full schedules, independent of output filtering switches."""
     result, coverage = {}, []
     blocked = {} if blocked is None else blocked
@@ -439,7 +451,7 @@ def schedules(root, clients, competition, start, *, offline=False, refresh=False
                                 complete = False
                                 error = '; '.join(feed_errors)
                         else:
-                            events = _who_events(client, competition, start, result['sofascore'],cache_root=root,refresh=refresh,progress=progress,at=at)
+                            events = _who_events(client, competition, start, result['sofascore'],cache_root=root,refresh=refresh,progress=progress,at=at,active_update=active_update)
                             scope_details = client.fixture_scope
                         origin = 'provider_schedule'
                     finally:
@@ -715,7 +727,7 @@ def concord(snapshots, root, *, include_upcoming=True):
     return rows, list(team_rows.values()), match_rows, aliases, issues
 
 
-def export(snapshots, coverage, root, output, *, include_upcoming=True, scope=None, progress=None):
+def export(snapshots, coverage, root, output, *, include_upcoming=True, scope=None, progress=None, incremental=False, targets=None):
     from concordance.layout import prepare
     output=prepare(Path(output).parent)/Path(output).name
     if progress:progress('matching')
@@ -737,12 +749,26 @@ def export(snapshots, coverage, root, output, *, include_upcoming=True, scope=No
         c['count_check'] = ('pass' if c.get('finished_fixtures')==expected and c.get('canonical_fixtures')==expected else 'mismatch') if expected else 'not_applicable'
     rows, teams, matches, aliases, issues = concord(canonical, root, include_upcoming=include_upcoming)
     if progress:progress('exporting',baseline_fixtures=len(rows))
-    identity_summary=assign_ids(root,rows,matches,teams,folder=Path(output).parent/'fixture_concordance')
-    annotate(rows,observed=stats_evidence(root,Path(output).parent),targets=scrape_targets())
-    frame = pd.DataFrame(rows, columns=COLUMNS)
+    annotate(rows,observed=stats_evidence(root,Path(output).parent),targets=scrape_targets() | set(targets or ()))
+    corrected=[]
+    assignment_rows=rows
+    if incremental:
+        from .incremental import merge_rows, merge_audit
+        refreshed_ids={str(r['sofascore_match_id']) for r in rows}
+        rows,corrected=merge_rows(output,rows)
+        by_id={str(row['sofascore_match_id']):row for row in rows}
+        for item in matches:
+            row=by_id[str(item['sofascore_id'])]
+            for provider in SOURCES:item[provider+'_id']=row.get(provider+'_match_id','')
+    identity_summary=assign_ids(root,assignment_rows,matches,teams,folder=Path(output).parent/'fixture_concordance')
+    if incremental:
+        entity_ids=[r['entity_id'] for r in rows if r.get('entity_id')]
+        if len(set(entity_ids))!=len(entity_ids):
+            raise ValueError('Refresh would duplicate an existing fixture identity')
+    frame = pd.DataFrame(rows, columns=list(dict.fromkeys([*COLUMNS, *(k for r in rows for k in r)])) if incremental else COLUMNS)
     for column in ('match_id', 'matchweek', 'home_team_id', 'away_team_id',
                    'home_score', 'away_score', 'winner_code'):
-        frame[column] = pd.to_numeric(frame[column], errors='raise').astype('Int64')
+        frame[column] = pd.to_numeric(frame[column].replace('', None), errors='raise').astype('Int64')
     # Matching completeness is distinct from transport and schedule completeness.
     for c in coverage:
         subset=frame[(frame['season']==c['season']) & frame['competition'].isin((c['competition'],c['competition']+' Qualification'))]
@@ -750,7 +776,7 @@ def export(snapshots, coverage, root, output, *, include_upcoming=True, scope=No
                                  if c['provider']!='sofascore' else len(subset))
         c['unmatched_fixtures'] = len(subset)-c['matched_fixtures']
     coverage=requirements.coverage(rows,coverage,(scope or {}).get('requirements_as_of'))
-    if frame.sofascore_match_id.duplicated().any():
+    if frame.loc[frame.sofascore_match_id.fillna('').ne(''),'sofascore_match_id'].astype(str).duplicated().any():
         raise ValueError('Duplicate baseline match IDs across competition seasons')
     if rows:
         frame = frame.sort_values(['kickoff_utc', 'sofascore_match_id'], kind='stable')
@@ -766,18 +792,24 @@ def export(snapshots, coverage, root, output, *, include_upcoming=True, scope=No
         ('issues', issues, ('sofascore_match_id', 'provider', 'issue', 'candidate_ids')),
         ('coverage', coverage, ('competition', 'season', 'provider', 'status', 'fixtures', 'source', 'error','scope_details','raw_fixtures','canonical_fixtures','finished_fixtures','superseded_fixtures','phases','expected_finished','expected_fixtures','count_check','matched_fixtures','unmatched_fixtures',*requirements.COVERAGE_COLUMNS)),
     ):
-        atomic_csv(pd.DataFrame(records, columns=columns).drop_duplicates(), folder / (name + '.csv'))
+        if incremental:
+            records=merge_audit(folder,name,records,refreshed_ids)
+            if name=='coverage':coverage=records
+        audit_frame=pd.DataFrame(records,columns=columns)
+        if incremental:audit_frame=audit_frame.fillna('').astype(str)
+        atomic_csv(audit_frame.drop_duplicates(),folder/(name+'.csv'))
     missing_ids = {column: int(frame[column].fillna('').eq('').sum()) for column in ID_COLUMNS}
     manifest = dict(format='soccer-cross-provider-fixtures-v2', updated_at=datetime.now(timezone.utc).isoformat(),
         baseline='sofascore', scope=scope or {}, rows=len(frame), reep=index(root).metadata,**identity_summary,
         schedule_coverage_complete=bool(coverage) and all(c['status'] == 'complete' for c in coverage),
         count_checks_passed=all(c.get('count_check')!='mismatch' for c in coverage),
-        fixture_attempts=len(attempts), raw_fixture_rows=sum(c.get('raw_fixtures',0) for c in coverage if c['provider']=='sofascore'),
+        fixture_attempts=len(attempts), raw_fixture_rows=sum(int(float(c.get('raw_fixtures') or 0)) for c in coverage if c['provider']=='sofascore'),
         count_mismatches=[c for c in coverage if c.get('count_check')=='mismatch'],
         missing_ids=missing_ids, all_four_ids_complete=not any(missing_ids.values()),
         all_provider_fixtures_validated=all(frame[p + '_fixture_check'].eq('validated').all() for p in PROVIDERS[1:]),
         issues=len(issues), fixture_checks={p: frame[p + '_fixture_check'].value_counts().to_dict() for p in PROVIDERS[1:]},
         **requirements.summary(rows,coverage,(scope or {}).get('requirements_as_of')))
+    if incremental:manifest['changed_fixture_ids']=corrected
     atomic_json(folder / 'manifest.json', manifest)
     from providers.teamHistory import export_history
     export_history(root,output.parent)

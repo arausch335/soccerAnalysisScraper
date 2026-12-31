@@ -37,6 +37,7 @@ def compile_instructions(plan,worker,reports,decisions=None):
     for job in plan.for_worker(worker):
         progress=assess(job,records,schedules,history,decisions)
         required=['provider:sofascore','provider:fotmob','provider:whoscored','sofascore_match_stats']
+        if job.spatial_capture=='standard':required+=['spatial:average_positions','spatial:shotmap']
         if job.spatial_capture=='all':required+=['spatial:'+name for name in ('average_positions','heatmap','shotmap','rating_breakdown')]
         for mid in progress['targets']:
             if mid in progress['remaining']:continue
@@ -47,7 +48,7 @@ def compile_instructions(plan,worker,reports,decisions=None):
         revision=hashlib.sha256(json.dumps([job.as_dict(),progress['targets'],progress['remaining'],
             progress['waivers'],{k:v for k,v in (decisions or {}).get('decisions',{}).items()
                 if k.startswith(progress['configuration']+'|')}],sort_keys=True).encode()).hexdigest()[:20]
-        jobs[job.id]={**progress,'season':job.as_dict()['season'],'required_resources':job.resources,
+        jobs[job.id]={**progress,'competition':job.competition,'season':job.as_dict()['season'],'required_resources':job.resources,
                       'revision':revision,
                       'recheck':bool(progress.get('audit_requested') or not progress['done'] and progress['schedule_known'] and progress['remaining']
                           and job.id in history and history[job.id].get('instruction_revision')!=revision)}

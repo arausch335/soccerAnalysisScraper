@@ -134,7 +134,7 @@ class SeasonRunner:
         try:
             payload=self._fetch('sofascore',key,request)
             # Only an actual map schema proves availability; empty responses do not.
-            fields=('heatmap',) if name=='heatmap' else ('passes','dribbles')
+            fields=('heatmap',) if name=='heatmap' else ('passes','dribbles','carries','defending','defensive','ball-carries')
             if any(isinstance(payload.get(field),list) for field in fields):
                 cap['available']=True
                 atomic_json(self.capability_path,self.capabilities)
@@ -319,6 +319,25 @@ class SeasonRunner:
                     if blocked:return errors
         return errors
 
+    def reset_missing_maps(self, match, needs):
+        # Only reopen absent files or a previously deferred/unavailable resource.
+        from .updatePlan import MAP_NAMES
+        states=match.metadata.setdefault('sofascore_spatial_status',{})
+        files=match.metadata.get('sofascore_spatial_files',{})
+        for kind in self.spatial:
+            if MAP_NAMES[kind] not in needs:
+                continue
+            if kind in ('heatmap','rating_breakdown'):
+                keys=[str(p.player.id) for lineup in match.lineups for p in lineup.players if p.did_play]
+                states.get('_capabilities',{}).pop(kind,None)
+            else:
+                keys=[None]
+            for key in keys:
+                status=states if key is None else states.get(key,{})
+                path=(files if key is None else files.get(key,{})).get(kind)
+                if status.get(kind)!='complete' or not path or not (self.directory/path).is_file():
+                    status.pop(kind,None)
+
     def _spatial_done(self, match):
         if not self.spatial:return True
         status=match.metadata.get('sofascore_spatial_status',{})
@@ -333,7 +352,7 @@ class SeasonRunner:
         return True
 
     def run(self,competition_name,season_name,*,limit=None,build_csvs=True,
-            compile_events=True):
+            compile_events=True, schedules=None, targets=None, on_saved=None):
         if limit is not None and (isinstance(limit,bool) or not isinstance(limit,int) or limit<1):raise ValueError('limit must be positive')
         self.directory.mkdir(parents=True,exist_ok=True)
         competition=competition_by_name(competition_name);canonical=season_key(season_name)
@@ -346,9 +365,16 @@ class SeasonRunner:
         def timing_mode():
             return (str(getattr(sofa,'active','http')),self.providers,self.spatial)
         if self.baseline_provider=='sofascore':
-            season=self._fetch('sofascore',f'season/{competition.sofascore_id}/{canonical}', lambda:resolve_sofascore_season(sofa,competition,canonical))
+            if schedules is not None:
+                events=schedules['sofascore']
+                season_ids={row['season']['id'] for row in events}
+                if len(season_ids)!=1:raise ValueError('Expected one Sofascore season')
+                season={'id':season_ids.pop(),'name':canonical}
+            else:
+                season=self._fetch('sofascore',f'season/{competition.sofascore_id}/{canonical}', lambda:resolve_sofascore_season(sofa,competition,canonical))
             competition_id=competition.sofascore_id
-            events=self._fetch('sofascore',f'schedule/{competition_id}/{season["id"]}', lambda:list(sofa.iter_season_events(competition_id,season['id'])))
+            if schedules is None:
+                events=self._fetch('sofascore',f'schedule/{competition_id}/{season["id"]}', lambda:list(sofa.iter_season_events(competition_id,season['id'])))
             events=with_reviewed_schedule_results(competition,canonical,season['id'],events)
             # Check scope rather than quietly accepting a wrong provider selection.
             for event in events:
@@ -374,7 +400,7 @@ class SeasonRunner:
                     'baseline_provider':'fotmob','id_namespace':'fotmob'}
         path=self.directory/'config.json'
         if path.exists() and json.loads(path.read_text(encoding='utf-8'))!=config:raise ValueError('Output folder belongs to another season')
-        atomic_json(path,config)
+        if schedules is None or not path.exists():atomic_json(path,config)
         events=sorted((e for e in events if e['status']['type']=='finished'),key=lambda e:(e['startTimestamp'],e['id']))
         from .selection import in_competition
         scope={'events':events if not competition.parent else [e for e in events if in_competition(e,competition)]}
@@ -382,11 +408,15 @@ class SeasonRunner:
         if not scope_path.exists() or json.loads(scope_path.read_text(encoding='utf-8'))!=scope:atomic_json(scope_path,scope)
         events=[e for e in events if in_competition(e,competition)]
         if len({e['id'] for e in events})!=len(events):raise ValueError('Duplicate baseline fixture IDs')
-        atomic_json(self.directory/'schedule.json',{'fetched_at':now(),'events':events})
+        schedule_path=self.directory/'schedule.json'
+        if schedules is None or not schedule_path.exists() or json.loads(schedule_path.read_text(encoding='utf-8'))['events']!=events:
+            atomic_json(schedule_path,{'fetched_at':now(),'events':events})
         from .workInstructions import remaining_targets,remaining_resources
         remaining=remaining_targets(competition.name,season_label(canonical)) if not self.refresh else None
         missing=remaining_resources(competition.name,season_label(canonical)) if not self.refresh else None
         selected=[event for event in events if remaining is None or str(event['id']) in remaining]
+        if targets is not None:
+            selected=[e for e in selected if e['id'] in targets]
         if limit:selected=selected[:limit]
         resolved=[event['id'] for event in events if remaining is not None and str(event['id']) not in remaining]
         if remaining is not None:self.report(f'Main assigned pass: {len(selected)} games to check; {len(resolved)} resolved games bypassed without loading checkpoints.')
@@ -397,7 +427,12 @@ class SeasonRunner:
             needed_providers=set()
             if 'fotmob_enrichment' in requested:needed_providers.add('fotmob')
             if requested&{'whoscored_stats','whoscored_events'}:needed_providers.add('whoscored')
-        fixtures,disabled=self._fixtures(competition,canonical,selected,only=needed_providers) if selected else ({},{})
+        if schedules is None:
+            fixtures,disabled=self._fixtures(competition,canonical,selected,only=needed_providers) if selected else ({},{})
+        else:
+            fixtures={p:[e for e in schedules.get(p,[]) if e['status']['type']=='finished' and in_competition(e,competition)]
+                      for p in self.providers if p!=self.baseline_provider}
+            disabled={p:'No usable schedule in this update' for p,rows in fixtures.items() if not rows}
         import time
         discovery_retries={p:0 for p in disabled}
         retry_at={p:time.monotonic()+300 for p in disabled}
@@ -426,11 +461,17 @@ class SeasonRunner:
         timing.schedule(events if remaining is not None else selected,completed=resolved,mode=timing_mode())
         loaders={'fotmob':FotMobLoader(identity_resolver=self.identity_resolver),
                  'whoscored':WhoScoredLoader(identity_resolver=self.identity_resolver)}
+        requested_spatial=self.spatial
+        self.require_momentum='rating_breakdown' in requested_spatial
         for index,event in enumerate(selected,1):
             if hasattr(sofa,'register_event'):sofa.register_event(event)
             self.report(f"{competition.name} {season_label(canonical)} | match {event['id']} | {event['homeTeam']['name']} vs {event['awayTeam']['name']}")
             timing.start_game(event['id'],clients=self.clients.values())
             mid=event['id'];store=PandasStore(self.directory/'match_checkpoints'/str(mid));entry=statuses[mid]
+            needs=targets[mid] if isinstance(targets,dict) else None
+            if needs is not None:
+                from .updatePlan import MAP_NAMES
+                self.spatial=tuple(k for k in requested_spatial if 'new' in needs or MAP_NAMES[k] in needs)
             wanted=set(missing.get(str(mid),[])) if missing is not None else None
             from .missingResources import RESOURCES,collect as collect_missing
             if (wanted and not self.spatial and self.baseline_provider=='sofascore' and wanted<=RESOURCES):
@@ -480,13 +521,18 @@ class SeasonRunner:
             if resuming:
                 dataset=store.from_csv();match=dataset.matches[mid]
                 entry['attempts']=max(int(entry.get('attempts',0)),int(match.metadata.get('collection_evidence',{}).get('attempts',0)))
+                if needs is not None:
+                    self.reset_missing_maps(match,needs)
+                    for name,resources in [('fotmob',{'fotmob_enrichment'}),('whoscored',{'whoscored_stats','whoscored_events'})]:
+                        if resources.intersection(needs):
+                            match.metadata.setdefault('provider_status',{})[name]='partial'
                 # Only a fully complete provider is terminal. Partial and failed
                 # enrichments are deliberately revisited on resume so identity
                 # aliases, decoder fixes, and previously skipped sources can
                 # backfill the checkpoint from cached or newly fetched data.
                 if (all(match.metadata.get('provider_status',{}).get(p)=='complete' for p in self.providers)
                         and self._spatial_done(match)
-                        and (self.baseline_provider!='sofascore' or sofascore_stats_complete(match,require_momentum=bool(self.spatial)))):
+                        and (self.baseline_provider!='sofascore' or sofascore_stats_complete(match,require_momentum=getattr(self,'require_momentum','rating_breakdown' in self.spatial)))):
                     entry.update(status='complete',error='')
                     if match.metadata.get('browser_details') is not None:
                         self.browser_coverage[str(mid)]={**match.metadata['browser_details'],
@@ -530,12 +576,13 @@ class SeasonRunner:
                         self.report('Chrome extension needs attention; saved checkpoints and paused the season.')
                         break
                     if isinstance(exc,ProviderRequestError) and exc.status_code in (401,403,429):
+                        self._sofascore_blocked=True
                         if exc.status_code==403:self.report(f'{self.baseline_provider} request safety stop triggered; collection stopped.')
                         break
                     continue
             errors=[]
             if self.baseline_provider=='sofascore':timing.set_provider('sofascore')
-            browser_done=resuming and sofascore_stats_complete(match,require_momentum=bool(self.spatial))
+            browser_done=resuming and sofascore_stats_complete(match,require_momentum=getattr(self,'require_momentum','rating_breakdown' in self.spatial))
             if self.baseline_provider=='sofascore' and getattr(sofa,'captures_details',False) and not browser_done:
                 errors.extend(self._browser_match_details(sofa,event,match));browser_done=True
             if self.baseline_provider=='sofascore' and not self._sofascore_blocked:
@@ -546,10 +593,13 @@ class SeasonRunner:
                 if getattr(sofa,'captures_details',False) and not browser_done and not self._sofascore_blocked:
                     errors.extend(self._browser_match_details(sofa,event,match))
                     if not self._sofascore_blocked:errors.extend(self._collect_spatial(match,event,sofa))
+            paused_provider=None
             for provider in self.providers:
                 if provider==self.baseline_provider:continue
+                if needs is not None and 'new' not in needs and not any(k.startswith(provider+'_') for k in needs):
+                    continue
                 if match.metadata['provider_status'].get(provider)=='complete' and not self.refresh:continue
-                if (provider in discovery_retries and provider in disabled and discovery_retries[provider]<2
+                if (schedules is None and provider in discovery_retries and provider in disabled and discovery_retries[provider]<2
                         and time.monotonic()>=retry_at[provider]
                         and not any(code in disabled[provider] for code in ('401','403','429'))
                         and getattr(self.clients[provider],'requires_manual_attention',False) is not True):
@@ -580,7 +630,9 @@ class SeasonRunner:
                     errors.append(provider_error(provider,exc));match.metadata['provider_status'][provider]='failed'
                     if getattr(exc,'fixture_comparison',None):
                         match.metadata.setdefault('provider_comparisons',{})[provider]=exc.fixture_comparison
-                    if isinstance(exc,ProviderRequestError) and exc.status_code in (401,403,429):disabled[provider]=str(exc)
+                    if isinstance(exc,ProviderRequestError) and exc.status_code in (401,403,429):
+                        disabled[provider]=str(exc)
+                        paused_provider=provider
             # An I/O failure propagates; never record an unsaved match as complete.
             if hasattr(sofa,'audit'):
                 match.metadata['collection_transport']={key:value for key,value in sofa.audit.items()
@@ -607,13 +659,17 @@ class SeasonRunner:
                          updated_at=now(),attempts=int(entry.get('attempts',0))+1)
             if str(mid) in self.browser_coverage:self._write_collection_coverage(match)
             atomic_csv(pd.DataFrame(statuses.values()),status_path)
+            if on_saved:on_saved(mid,entry['status'])
             self.report(f'[{index}/{len(selected)}] {event["homeTeam"]["name"]} vs {event["awayTeam"]["name"]}: {entry["status"]}'+(f' ({entry["error"]})' if errors else ''))
             timing.finish_game(clients=self.clients.values(),status=entry['status'],mode=timing_mode())
+            if schedules is not None and paused_provider:
+                raise ProviderError('Provider paused. Resume the update after the provider cooldown.')
             if self._sofascore_blocked:
                 self.report('Chrome extension recovery could not finish; saved the current checkpoint. Inspect the extension diagnostic log and resume collection.'
                     if getattr(sofa,'requires_manual_attention',False) is True else
                     'SofaScore request safety stop triggered; saved the current checkpoint and stopped collection.')
                 break
+        self.spatial=requested_spatial
         atomic_csv(pd.DataFrame(statuses.values(),columns=['match_id','competition','status','attempts','updated_at','error']),status_path)
         if build_csvs:
             self.report(f'[{competition.name} {canonical}] Rebuilding combined exports...')
@@ -653,7 +709,7 @@ class SeasonRunner:
                 'coverage':{**previous.get('coverage',{}),**coverage.get('coverage',{})},
                 'complete':resources is None and not coverage['errors']}
             from .completion import required_detail_errors
-            errors=required_detail_errors(coverage,require_momentum=bool(self.spatial))
+            errors=required_detail_errors(coverage,require_momentum=getattr(self,'require_momentum','rating_breakdown' in self.spatial))
             if coverage.get('blocked'):self._sofascore_blocked=True
         except DATA_ERRORS as exc:
             errors=[f'browser match details: {exc}']

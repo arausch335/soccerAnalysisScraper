@@ -18,7 +18,7 @@ collection:
     - Serie A
     - Ligue 1
   seasons: ["2023/24"]
-  spatial_capture: fast        # fast = no spatial maps; all = every spatial endpoint
+  spatial_capture: fast        # fast, standard (positions and shots), or all
   build_dataset: false        # Legacy option; dataset production requires main.py --package
   show_timing: true            # Per-game duration, season ETA, full collection ETA
 
@@ -41,6 +41,18 @@ collection:
     # Key format: "La Liga 2023-2024": [verified_stage_id]
     stage_ids: {}
     refresh_schedule: false
+
+# Separate from historical worker assignments. Times use the local machine clock.
+updates:
+  season: auto
+  competitions: all
+  spatial_capture: standard
+  retry_incomplete: true
+  package_after_update: true
+  automatic:
+    enabled: false
+    frequency: daily
+    time: "03:00"
 
 api_test:
   providers:

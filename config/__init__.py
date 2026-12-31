@@ -96,7 +96,25 @@ def load_config(path=None, *, project_root=None):
         collection['whoscored'].pop('access',None)
         document.setdefault('api_test', {'providers':['sofascore','whoscored','fotmob'],
             'match_ids':{'sofascore':12436870,'whoscored':1821095,'fotmob':4506485}})
-    document = _section(document, ('paths', 'collection', 'dataset', 'api_test'), 'configuration')
+    document = _section(document, ('paths', 'collection', 'dataset', 'api_test'), 'configuration', ('updates',))
+    import re
+    updates = dict(season='auto', competitions='all', spatial_capture='standard',
+                   retry_incomplete=True, package_after_update=True, automatic={})
+    updates.update(_section(document.get('updates', {}), (), 'updates', updates))
+    automatic = dict(enabled=False, frequency='daily', time='03:00')
+    automatic.update(_section(updates['automatic'], (), 'updates.automatic', automatic))
+    updates['automatic'] = automatic
+    _boolean(automatic['enabled'], 'updates.automatic.enabled')
+    for key in ('retry_incomplete', 'package_after_update'):
+        _boolean(updates[key], 'updates.'+key)
+    if automatic['frequency'] != 'daily' or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', str(automatic['time'])):
+        raise ConfigError('Use daily frequency and a quoted 24-hour HH:MM time')
+    if updates['spatial_capture'] not in ('fast','standard','all'):
+        raise ConfigError('updates.spatial_capture must be fast, standard or all')
+    if updates['competitions'] != 'all':
+        updates['competitions'] = _strings(updates['competitions'], 'updates.competitions')
+    if not isinstance(updates['season'], (str, int)):
+        raise ConfigError('updates.season must be auto or a football season')
     collection=_section(document['collection'],('action','types','competitions','seasons',
         'spatial_capture','build_dataset','show_timing','http','extension','whoscored'),'collection')
     kinds=_strings(collection['types'],'collection.types')
@@ -167,9 +185,10 @@ def load_config(path=None, *, project_root=None):
         raise ConfigError('Data and dataset roots must be separate directories')
     if collection['action'] not in ('auto', 'start', 'resume', 'export', 'status', 'probe'):
         raise ConfigError('collection.action must be auto, start, resume, export, status, or probe')
-    if collection['spatial_capture'] not in ('fast', 'all'):
-        raise ConfigError('collection.spatial_capture must be fast or all')
+    if collection['spatial_capture'] not in ('fast', 'standard', 'all'):
+        raise ConfigError('collection.spatial_capture must be fast, standard or all')
     values = {
+        'UPDATES':updates,
         'TRANSPORT':transport,
         'COLLECTION_TYPES':kinds,
         'SHOW_TIMING':_boolean(collection['show_timing'],'collection.show_timing'),

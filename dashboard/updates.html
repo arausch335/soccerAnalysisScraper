@@ -1,0 +1,11 @@
+<section id="updates" class="view" hidden>
+<div class="section-title"><h2>Current season</h2><p id="update-host"></p></div>
+<div class="panel">
+<div class="filters"><label>Competition<select id="update-competition"><option value="">All configured competitions</option></select></label>
+<label>Sofascore maps<select id="update-mode"><option value="fast">Fast · no maps</option><option value="standard">Standard · positions and shots</option><option value="all">All · include player maps</option></select></label></div>
+<div class="update-actions"><button id="update-preview">Preview gaps</button><button id="update-run">Update current season</button><button id="update-maps">Backfill maps only</button></div>
+<p class="footnote">Preview refreshes schedules. Backfill checks saved games only. A full update collects missing matches and runs configured packaging.</p>
+<p id="update-feedback" role="alert"></p></div>
+<div class="section-title"><h2 id="update-stage">Latest run</h2><p id="update-last"></p></div>
+<div class="panel table-scroll"><table><thead><tr><th>Competition</th><th>Schedule</th><th>Finished</th><th>Outstanding at start</th><th>Saved this run</th><th>Remaining</th></tr></thead><tbody id="update-counts"></tbody></table></div>
+<p id="update-gaps" role="status"></p></section>

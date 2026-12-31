@@ -51,8 +51,8 @@ def _selection(args):
 
 
 def _capture_args(args):
-    if SOFASCORE_SPATIAL_CAPTURE not in ('fast','all'):
-        raise ValueError("SOFASCORE_SPATIAL_CAPTURE must be 'fast' or 'all'")
+    if SOFASCORE_SPATIAL_CAPTURE not in ('fast','standard','all'):
+        raise ValueError("SOFASCORE_SPATIAL_CAPTURE must be 'fast', 'standard' or 'all'")
     if ('--sofascore-spatial-capture' not in args and
             not any(arg.startswith('--sofascore-spatial-capture=') for arg in args) and
             '--no-spatial' not in args):
@@ -251,6 +251,7 @@ def main(argv=None):
     if transfer.full_inventory and not transfer.inventory:
         parser.error('--full-inventory requires --inventory')
     if '--help' in args or '-h' in args:
+        print('Current season: --update [--preview] [--spatial fast|standard|all] [--no-package]. See --update --help.')
         print('Shared worker: run without arguments; --worker --help; --dashboard for a read-only view.')
         print('Worker inventory: --inventory --worker-id main-mac; transfers: --ensemble-root PATH --import-only --ignore-provenance')
         print('Package saved local data for R: --package [--data-root PATH] [--dataset-root PATH]')
@@ -288,6 +289,10 @@ def _ensemble_main(args,transfer):
 def entrypoint(argv=None):
     """No-argument launches use the shared plan; explicit scrape commands stay compatible."""
     args=list(sys.argv[1:] if argv is None else argv)
+    if '--update' in args:
+        from collection.update import main as update
+        args.remove('--update')
+        return update(args)
     if '--package-raw-events' in args:
         from collection.rawEventsDataset import main as package_raw_events
         args.remove('--package-raw-events')

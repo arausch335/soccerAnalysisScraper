@@ -24,3 +24,11 @@
 .fixture-issue{color:#946028}
 
 .summary[hidden]{display:none}.dataset-summary{margin:20px 0}.dataset-table td{vertical-align:top}.dataset-table td small{display:block;color:#697565;font-size:11px;margin-top:5px}.dataset-progress{height:7px;min-width:130px;background:#e7ebe3;border-radius:8px;overflow:hidden;margin:7px 0}.dataset-progress span{display:block;height:100%;background:#547151;border-radius:8px}.dataset-stale{color:#9a6429}#dataset>.panel{margin:20px 0}#dataset .panel>h2{margin-top:0}#dataset .panel{padding:22px}
+
+.update-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+.update-actions button{border:1px solid var(--line);background:white;color:var(--ink);border-radius:8px;padding:10px 16px;font-size:13px;font-weight:600}
+.update-actions button:hover{border-color:var(--teal)}
+.update-actions #update-run{color:white;background:#107569}
+.update-actions button:disabled{opacity:.45;cursor:default}
+#update-counts td{font-variant-numeric:tabular-nums}
+#update-feedback,#update-gaps{font-size:13px;color:#92431c;overflow-wrap:anywhere}
