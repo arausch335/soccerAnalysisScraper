@@ -87,3 +87,9 @@ python main.py --update --competition "Premier League" --fotmob local
 ```
 
 Missing files remain gaps. An earlier saved schedule can still supply fixture IDs. A response for the wrong season or league cannot replace that schedule. Local mode expects one selected edition per league file. Competitions requiring multiple editions may still need online discovery. Use a terminal preview to pair the extension before running from the dashboard. Dashboard-launched updates suppress the connection code in their log.
+
+## Resume after a fixture conflict
+
+For an immediate retry after schedule discovery, run `python main.py --update --reuse-schedules`. This accepts complete saved schedules, including older ones. Missing or incomplete feeds can still make network requests. Omit the flag on subsequent regular updates to discover newly finished games.
+
+When two Sofascore fixtures claim the same WhoScored or FotMob match, the incremental update preserves previously published links and excludes the disputed fixtures and provider match from this pass. Other fixtures continue. The dashboard shows the IDs under gaps. The `fixture_conflicts` list in `data/_system/updates/latest.json` records each candidate's competition, season, teams, kickoff, status and provider check. A run with conflicts remains incomplete and returns code 2. Review the candidate rows before changing any saved links. A regular refresh checks the conflict again. If every refreshed fixture is disputed, the update stops without publishing an empty batch.

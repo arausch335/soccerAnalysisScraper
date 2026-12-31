@@ -59,14 +59,58 @@ def merge_rows(output, fresh):
                                     and new.get(prefix+'fixture_check') != 'validated'):
                 new.update({k:v for k,v in prior.items() if k.startswith(prefix) and v != ''})
     combined = retained + fresh
+    conflicts = []
     for provider in ('fotmob', 'whoscored'):
-        seen = {}
+        claims = {}
         for row in combined:
             key = str(row.get(provider+'_match_id') or '')
             mid = str(row.get('sofascore_match_id') or '')
-            if key and mid and seen.setdefault(key,mid) != mid and (mid in by_id or seen[key] in by_id):
-                raise ValueError(f'{provider} match {key} would join two fixtures')
+            if key:
+                claims.setdefault(key, {})[mid] = row
+        for key, owners in claims.items():
+            if len(owners) > 1 and any(mid in by_id for mid in owners):
+                fields = ('competition', 'season', 'kickoff_utc', 'status', 'sofascore_match_id',
+                          'sofascore_home_team', 'sofascore_away_team', provider+'_fixture_check')
+                fixtures = [dict({k: str(row.get(k) or '') for k in fields}, refreshed=mid in by_id)
+                            for mid, row in owners.items()]
+                conflicts.append(dict(provider=provider, match_id=key, fixtures=fixtures))
+    if conflicts:
+        raise DuplicateProviderLinks(conflicts)
     return combined, corrected
+
+
+class DuplicateProviderLinks(ValueError):
+    def __init__(self, conflicts):
+        self.conflicts = conflicts
+        first = conflicts[0]
+        super().__init__(f"{first['provider']} match {first['match_id']} would join two fixtures")
+
+
+def without_disputes(feeds, conflicts):
+    """Filter working copies only. Leave raw schedule checkpoints intact."""
+    exclude = {'sofascore': set()}
+    for conflict in conflicts:
+        exclude.setdefault(conflict['provider'], set()).add(conflict['match_id'])
+        exclude['sofascore'].update(row['sofascore_match_id'] for row in conflict['fixtures'])
+    return {provider: [event for event in events if str(event['id']) not in exclude.get(provider, ())]
+            for provider, events in feeds.items()}
+
+
+def export_uncontested(snapshots, export, on_conflicts):
+    """Retry only pre-publication link collisions. Each retry must remove a baseline ID."""
+    while True:
+        try:
+            return export(snapshots)
+        except DuplicateProviderLinks as exc:
+            on_conflicts(exc.conflicts)
+            smaller = [(comp, year, without_disputes(feeds, exc.conflicts))
+                       for comp, year, feeds in snapshots]
+            count = sum(len(feeds['sofascore']) for _, _, feeds in smaller)
+            if count >= sum(len(feeds['sofascore']) for _, _, feeds in snapshots):
+                raise
+            if not count:
+                raise ValueError('All refreshed fixtures need identity review. Previous catalogue retained.') from exc
+            snapshots = smaller
 
 
 def merge_audit(folder, name, records, refreshed_ids):

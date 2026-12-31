@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 import config
 from concordance.layout import compiled_root
 from fixtures import dataset as catalogue
+from fixtures.incremental import export_uncontested, without_disputes
 from fixtures.builder import COMPETITIONS as FIXTURES, current_season_start, _slug
 from providers import ProviderError
 from providers.transports.fotmob_update import UpdateFotMob, region
@@ -38,6 +39,8 @@ def options(argv):
     parser.add_argument('--fotmob', choices=('online','local'), default='online',
                         help='Use the provider or read response bodies from the season import folder')
     parser.add_argument('--fotmob-region', type=region, default=os.environ.get('FOTMOB_REGION','USA'))
+    parser.add_argument('--reuse-schedules', action='store_true',
+                        help='Resume using complete cached schedules. Missing feeds still refresh.')
     parser.add_argument('--season', default=settings['season'], help='auto, 2026/27 or 2026-2027')
     parser.add_argument('--competition',action='append',help='Detail competition. Repeat to select several.')
     parser.add_argument('--spatial','--sofascore-spatial-capture',choices=SPATIAL_CAPTURE_MODES,default=settings['spatial_capture'])
@@ -148,8 +151,19 @@ def run_season(args, comp, feeds, clients, report, decisions, save):
         prior = {e['id'] for e in saved_events(directory) if in_competition(e,comp) and e['status']['type']=='finished'}
         if prior-fresh:
             raise ValueError(f'{comp.name} schedule lost {len(prior-fresh)} finished games. Retaining previous season.')
+    conflicts = report.get('fixture_conflicts', [])
+    held = {item['sofascore_match_id'] for group in conflicts for item in group['fixtures']}
+    if conflicts:
+        feeds = without_disputes(feeds, conflicts)
+        # Preserve previously saved disputed fixtures without introducing new ones.
+        feeds['sofascore'].extend(e for e in saved_events(directory) if str(e['id']) in held)
+        if not feeds['sofascore']:
+            row.update(unresolved=row['pending'], state='needs review')
+            save()
+            return
     for mid in row['legacy']:
-        reuse_checkpoint(root,comp,args.season,mid)
+        if str(mid) not in held:
+            reuse_checkpoint(root,comp,args.season,mid)
     if not args.maps_only and not row['pending'] and not row['legacy'] and (directory/'config.json').exists() and (directory/'job.json').exists():
         previous = saved_events(directory)
         current = sorted([e for e in events if in_competition(e,comp) and e['status']['type']=='finished'],
@@ -175,7 +189,7 @@ def run_season(args, comp, feeds, clients, report, decisions, save):
         directory.mkdir(parents=True,exist_ok=True)
         if not job_path.exists() or json.loads(job_path.read_text(encoding='utf-8'))!=job:
             atomic_json(job_path,job)
-        targets = row['pending']
+        targets = {mid:needs for mid,needs in row['pending'].items() if str(mid) not in held}
         if report.get('fotmob_pause') or not feeds.get('fotmob'):
             feeds = dict(feeds, fotmob=[])
             targets = {mid:needs for mid,needs in targets.items() if needs != ['fotmob_enrichment']}
@@ -213,7 +227,7 @@ def collect(args, clients, report, save):
             report.update(stage='Refreshing fixtures',current=comp.name)
             save()
             print('Refreshing',comp.name,args.season,flush=True)
-            feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=True,blocked=blocked,active_update=True,progress=progress)
+            feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=not args.reuse_schedules,blocked=blocked,active_update=True,progress=progress)
             coverage.extend(records)
             report['schedule_gaps'].extend(f"{r['competition']} / {r['provider']}" for r in records
                                            if r['status'] not in ('complete','deferred'))
@@ -245,9 +259,21 @@ def collect(args, clients, report, save):
             snapshots = [(c,args.start,schedules[c.name]) for c in args.fixtures if c.name in schedules]
             scope = dict(current_season=current_season_start(),requirements_as_of=now(),
                          refreshed_season=args.season,competitions=list(schedules),incremental=True)
+            def record_conflicts(groups):
+                report.setdefault('fixture_conflicts', []).extend(groups)
+                for group in groups:
+                    ids = ', '.join(item['sofascore_match_id'] for item in group['fixtures'])
+                    note = f"Review {group['provider']} {group['match_id']} / Sofascore {ids}"
+                    report['schedule_gaps'].append(note)
+                    print(note, flush=True)
+                save()
+
+            def publish(batch):
+                return catalogue.export(batch,coverage,root,output,scope=scope,incremental=True,
+                                        targets={(c.name,args.season) for c in args.details})
+
             with FileLock(str(output)+'.lock',timeout=0):
-                result = catalogue.export(snapshots,coverage,root,output,scope=scope,incremental=True,
-                                          targets={(c.name,args.season) for c in args.details})
+                result = export_uncontested(snapshots, publish, record_conflicts)
                 report['changed_fixture_ids'] = result['changed_fixture_ids']
     for comp in args.details:
         report.update(stage='Checking matches' if args.preview else 'Collecting',current=comp.name)
@@ -304,7 +330,7 @@ def execute(args, clients=None):
     folder.mkdir(parents=True,exist_ok=True)
     with FileLock(str(folder/'update.lock'),timeout=0):
         report = dict(started_at=now(), pack_requested=args.package and not args.preview,season=args.season,spatial=args.spatial,preview=args.preview,
-                      fotmob_mode=args.fotmob,maps_only=args.maps_only,stage='Starting',current='',competitions=[],schedule_gaps=[])
+                      fotmob_mode=args.fotmob,maps_only=args.maps_only,reuse_schedules=args.reuse_schedules,stage='Starting',current='',competitions=[],schedule_gaps=[])
         def save():
             atomic_json(folder/'latest.json',report)
         save()
