@@ -1,4 +1,4 @@
-import {fotmobVisiblePage} from './fotmob_page.js';
+import {fotmobVisiblePage,collectFotmobSelection} from './fotmob_page.js';
 const $ = id => document.getElementById(id);
 $('version').textContent = 'Version ' + chrome.runtime.getManifest().version;
 async function refresh() {
@@ -29,19 +29,33 @@ setInterval(() => refresh().catch(error => { $('status').textContent = error.mes
 let scan;
 async function review(action) {
   const message = $('reviewStatus');
-  $('scan').disabled = $('openLink').disabled = $('exportView').disabled = true;
+  $('auto').disabled = $('scan').disabled = $('openLink').disabled = $('exportView').disabled = true;
   try {
     const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
     if (!tab?.url?.startsWith('https://www.fotmob.com/')) throw Error('Open www.fotmob.com first.');
-    const state = await chrome.runtime.sendMessage({action:'status'});
-    if (state.error || (state.connected && state.tabId === tab.id)) throw Error('Use a tab outside the running collector.');
     if (action !== 'list' && scan?.tabId !== tab.id) throw Error('Tab changed. Scan again.');
-    const [frame] = await chrome.scripting.executeScript({
-      target:{tabId:tab.id},world:'ISOLATED',func:fotmobVisiblePage,
-      args:[action,{page:scan?.page ?? null,key:$('links').value}]
-    });
-    const result = frame?.result;
+    async function run(step,selection) {
+      const state = await chrome.runtime.sendMessage({action:'status'});
+      if (state.error || (state.connected && state.tabId === tab.id)) throw Error('Use a tab outside the running collector.');
+      const current = await chrome.tabs.get(tab.id);
+      if (!current.active || !current.url?.startsWith('https://www.fotmob.com/')) throw Error('FotMob tab changed.');
+      const [frame] = await chrome.scripting.executeScript({
+        target:{tabId:tab.id},world:'ISOLATED',func:fotmobVisiblePage,args:[step,selection]
+      });
+      return frame?.result;
+    }
+    let result;
+    if (action === 'auto') {
+      message.textContent = 'Collecting visible data. Keep this popup open. Close it to stop.';
+      result = await collectFotmobSelection(run,scan,$('links').value);
+    } else {
+      result = await run(action,{page:scan?.page ?? null,key:$('links').value});
+    }
     if (!result || result.error) throw Error(result?.error || 'Page changed. Scan again.');
+    if (result.view || result.choices) {
+      scan = {...(result.view || result),tabId:tab.id};
+      $('links').replaceChildren(...scan.choices.map(item=>new Option(item.label,item.key)));
+    }
     if (result.clicked) {
       message.textContent = 'After the page loads, click Scan page.';
       $('links').replaceChildren();
@@ -50,6 +64,7 @@ async function review(action) {
     }
     if (result.data) {
       const data = result.data;
+      if (data.kind === 'match' && !data.matchId) throw Error('Missing match ID. Use Auto collect from Fixtures.');
       const link = document.createElement('a');
       link.download = 'fotmob-review-' + data.kind + '-' + (data.matchId || data.leagueId || 'unknown') + '.json';
       link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
@@ -58,11 +73,10 @@ async function review(action) {
       message.textContent = data.fixtures ? data.fixtures.length + ' visible fixtures exported.' :
         data.links.length + ' linked names and ' + data.stats.length + ' stat rows exported.';
     } else {
-      scan = {...result,tabId:tab.id};
-      $('links').replaceChildren(...scan.choices.map(item=>new Option(item.label,item.key)));
       message.textContent = (scan.season ? scan.season + ' · ' : '') + scan.choices.length +
         ' choices. Expand a country or change the season on FotMob if needed.';
     }
+    $('auto').disabled = false;
     $('openLink').disabled = !scan.choices.length;
     $('exportView').disabled = !scan.kind;
   } catch (error) {
@@ -73,6 +87,7 @@ async function review(action) {
     $('scan').disabled = false;
   }
 }
+$('auto').onclick = () => review('auto');
 $('scan').onclick = () => review('list');
 $('openLink').onclick = () => review('click');
 $('exportView').onclick = () => review('export');

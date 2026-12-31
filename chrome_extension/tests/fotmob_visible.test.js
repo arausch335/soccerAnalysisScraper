@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fotmobVisiblePage as run} from '../fotmob_page.js';
+import {collectFotmobSelection, fotmobVisiblePage as run} from '../fotmob_page.js';
 
 const host = 'https://www.fotmob.com';
 const league = '/leagues/47/overview/premier-league';
@@ -69,4 +69,48 @@ test('clicks a match tab and returns scoped IDs and stat rows',()=>{
   assert.equal(data.matchId,'5795600');
   assert.deepEqual(data.links.map(l=>l.id),['8463','123']);
   assert.deepEqual(data.stats,[{label:'Expected goals (xG)',left:'1.2',right:'0.8'}]);
+});
+
+const noWait = async()=>{};
+test('auto follows league to fixtures, saves only the visible schedule',async()=>{
+  const first=node('Premier League',league), next=node('Fixtures',fixtures);
+  first.click=()=>setup(league,[next]);
+  next.click=()=>setup(fixtures,[node('Leeds Everton',game)]);
+  setup('/',[first]);
+  const {data}=await collectFotmobSelection(run,run('list'),league,noWait);
+  assert.equal(data.fixtures[0].matchId,'5795600');
+  assert.equal(data.partial,true);
+});
+
+test('auto preserves fixture ID after hash disappears and merges rendered tabs',async()=>{
+  const first=node('Leeds Everton',game);
+  const route=game.split('#')[0];
+  const stats=node('Stats'), lineup=node('Lineup');
+  const team=node('Leeds','/teams/8463/overview/leeds');
+  first.click=()=>setup(route,[team,stats,lineup]);
+  stats.click=()=>setup(route,[team,lineup],[node('12\nShots\n4')]);
+  lineup.click=()=>setup(route,[team,node('Player','/players/111/player')]);
+  setup(fixtures,[first]);
+  const view=run('list');
+  const {data}=await collectFotmobSelection(run,view,view.choices[0].key,noWait);
+  assert.equal(data.matchId,'5795600');
+  assert.equal(data.idSource,'fixture-link');
+  assert.equal(data.stats.length,1);
+  assert.equal(data.links.length,2);
+  assert.equal(data.views.length,3);
+});
+
+test('auto stops on a different game, absent ID, or access check',async()=>{
+  for (const [url,reason] of [[game.replace('5795600','123'),/Different match/],[game,/access check/]]) {
+    const first=node('Leeds Everton',game);
+    first.click=()=>{ setup(url,[]); if (url===game) document.title='Access denied'; };
+    setup(fixtures,[first]);
+    const view=run('list');
+    await assert.rejects(collectFotmobSelection(run,view,view.choices[0].key,noWait),reason);
+  }
+  const first=node('Leeds Everton',game.split('#')[0]);
+  setup(fixtures,[first]);
+  const view=run('list');
+  await assert.rejects(collectFotmobSelection(run,view,view.choices[0].key,noWait),/numeric ID/);
+  assert.ok(!first.clicked);
 });
