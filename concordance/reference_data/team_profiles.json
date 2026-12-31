@@ -29,6 +29,12 @@
       "sofascore": ["3294", "37426"],
       "fotmob": ["210132"],
       "whoscored": ["9425"]
+    },
+    {
+      "name": "SSV Jeddeloh",
+      "names": ["SSV Jeddeloh", "SSV Jeddeloh II"],
+      "reason": "DFB-Pokal fixture 16287065 against Heidenheim on 2026-08-23. Jeddeloh II is the locality. Prefer the refreshed Sofascore profile.",
+      "sofascore": ["1248178", "75853"]
     }
   ]
 }

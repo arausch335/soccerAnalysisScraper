@@ -2,6 +2,8 @@
 import csv
 from pathlib import Path
 
+from providers.teamProfiles import same_reviewed_team
+
 
 def read_rows(path):
     if not path.is_file():
@@ -12,11 +14,12 @@ def read_rows(path):
 
 def merge_rows(output, fresh):
     """Never replace history with a partial season, or erase validated links on a failed feed."""
-    from concordance.layout import public_root
-    from concordance.publication import exists, wide_rows
     old = read_rows(output)
-    if not old and exists(public_root(output.parent)):
-        old = wide_rows(public_root(output.parent))
+    if not old:
+        from concordance.layout import public_root
+        from concordance.publication import exists, wide_rows
+        if exists(public_root(output.parent)):
+            old = wide_rows(public_root(output.parent))
     by_id = {str(r['sofascore_match_id']): r for r in fresh}
     if len(by_id) != len(fresh):
         raise ValueError('Duplicate Sofascore fixture in refresh')
@@ -28,12 +31,17 @@ def merge_rows(output, fresh):
         if new is None:
             retained.append(prior)
             continue
+        profile_changed = False
         for field in ('season', 'sofascore_home_team_id', 'sofascore_away_team_id'):
             if prior.get(field) and new.get(field) and str(new[field]) != str(prior[field]):
+                # Keep fresh native IDs. Only explicit same-club profiles can replace a team.
+                if field != 'season' and same_reviewed_team('sofascore', prior[field], 'sofascore', new[field]):
+                    profile_changed = True
+                    continue
                 raise ValueError(f'Conflicting fixture {mid} ({field}). Review before updating.')
         if prior.get('status') == 'finished' and new.get('status') != 'finished':
             raise ValueError(f'Finished fixture {mid} regressed. Retaining previous catalogue.')
-        if any(str(prior.get(k) or '') != str(new.get(k) if new.get(k) is not None else '')
+        if profile_changed or any(str(prior.get(k) or '') != str(new.get(k) if new.get(k) is not None else '')
                for k in ('status','kickoff_utc','home_score','away_score')):
             corrected.append(mid)
         if str(prior.get('has_player_stats')).lower() == 'true':
