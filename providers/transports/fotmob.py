@@ -35,11 +35,11 @@ class ExtensionFotMobClient(FotMobClient):
             if saved['status']!=200:raise ProviderRequestError('Saved FotMob HTTP '+str(saved['status']),status_code=saved['status'])
             self.last_transport=saved.get('transport','extension')+'_cache';return saved['payload']
         if self.offline:raise ProviderRequestError('Offline FotMob cache miss')
-        # A genuine rate limit applies to API and extension traffic alike.
+        # Respect access and rate-limit pauses across transports.
         state=PersistentGate(system_path(self.root,'safety'),'fotmob').read()
         import time
-        if state.get('status_code')==429 and state.get('blocked_until',0)>time.time():
-            raise ProviderRequestError('FotMob rate-limit wait applies to the extension',status_code=429)
+        if state.get('status_code') in (401,403,429) and state.get('blocked_until',0)>time.time():
+            raise ProviderRequestError('FotMob cooldown applies to the extension',status_code=state['status_code'])
         self.request_gate.wait(endpoint)
         if self.bridge is None:
             from .bridge import acquire_bridge
@@ -51,7 +51,7 @@ class ExtensionFotMobClient(FotMobClient):
         status=result.get('status')
         if status!=200:
             error=ProviderRequestError('FotMob extension HTTP '+str(status),status_code=status,endpoint=endpoint)
-            if status==429:PersistentGate(system_path(self.root,'safety'),'fotmob').block(error)
+            if status in (401,403,429):PersistentGate(system_path(self.root,'safety'),'fotmob').block(error)
             raise error
         payload=result.get('payload')
         if not isinstance(payload,dict):raise ProviderError('Invalid FotMob extension response')
@@ -80,7 +80,7 @@ class FotMobTransport(FotMobClient):
             self.http.refresh_cache=self.refresh_cache
             try:return getattr(self.http,method)(*args)
             except (ProviderError,ValueError) as exc:
-                if self.offline or getattr(exc,'status_code',None) in (400,404,429):raise
+                if self.offline or getattr(exc,'status_code',None) in (400,401,403,404,429):raise
                 self.active='extension';switched=True;self.report('FotMob API unavailable; switching to the connected extension for this run.',flush=True)
         self.extension.refresh_cache=self.refresh_cache or switched
         return getattr(self.extension,method)(*args)

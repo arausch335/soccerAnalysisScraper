@@ -3,6 +3,8 @@ import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
+import os
+import re
 from pathlib import Path
 import sys
 
@@ -12,6 +14,7 @@ from concordance.layout import compiled_root
 from fixtures import dataset as catalogue
 from fixtures.builder import COMPETITIONS as FIXTURES, current_season_start, _slug
 from providers import ProviderError
+from providers.transports.fotmob_update import UpdateFotMob, region
 from providers.identityReview import identity_scope
 from providers.transports.bridge import extension_scope, acquire_bridge
 from storage.layout import system_path
@@ -32,6 +35,9 @@ def now():
 def options(argv):
     parser = argparse.ArgumentParser(prog='main.py --update', description=__doc__)
     settings = config.UPDATES
+    parser.add_argument('--fotmob', choices=('online','local'), default='online',
+                        help='Use the provider or read response bodies from the season import folder')
+    parser.add_argument('--fotmob-region', type=region, default=os.environ.get('FOTMOB_REGION','USA'))
     parser.add_argument('--season', default=settings['season'], help='auto, 2026/27 or 2026-2027')
     parser.add_argument('--competition',action='append',help='Detail competition. Repeat to select several.')
     parser.add_argument('--spatial','--sofascore-spatial-capture',choices=SPATIAL_CAPTURE_MODES,default=settings['spatial_capture'])
@@ -65,14 +71,25 @@ def options(argv):
     return args
 
 
-def clients_for(stack, root):
+def bridge_report(message, **kwargs):
+    if os.environ.get('SCRAPER_DASHBOARD_RUN') == '1' and '127.0.0.1:' in message:
+        print('Connection code hidden. Run a terminal preview to pair Chrome.', **kwargs)
+    else:
+        print(message, **kwargs)
+
+
+def clients_for(stack, args):
+    root = args.data_root
     stack.enter_context(extension_scope())
-    bridge,_ = acquire_bridge(connect_timeout=config.TRANSPORT['extension']['manual_wait_seconds'],
+    bridge,_ = acquire_bridge(report=bridge_report, connect_timeout=config.TRANSPORT['extension']['manual_wait_seconds'],
         diagnostics_dir=system_path(root,'extension_diagnostics')/'collector',
         session_path=root/'_system/config/extension-session.json')
     bridge.start()
-    return {name:stack.enter_context(factory(root,name)) for name,factory in (
-        ('sofascore',create_sofascore_client),('fotmob',create_fotmob_client),('whoscored',create_whoscored_client))}
+    clients = {name:stack.enter_context(factory(root,name)) for name,factory in (
+        ('sofascore',create_sofascore_client),('whoscored',create_whoscored_client))}
+    online = stack.enter_context(create_fotmob_client(root,'fotmob')) if args.fotmob=='online' and not args.maps_only else None
+    clients['fotmob'] = UpdateFotMob(online, root/'_system/imports/fotmob'/args.season, args.fotmob_region)
+    return clients
 
 
 def saved_events(directory):
@@ -117,6 +134,8 @@ def run_season(args, comp, feeds, clients, report, decisions, save):
     def inspect():
         return plan(root,comp,args.season,events,args.spatial,decisions,**kwargs)
     row = inspect()
+    if not args.maps_only:
+        row['fotmob_pending'] = sum('new' in needs or 'fotmob_enrichment' in needs for needs in row['pending'].values())
     report['competitions'].append(row)
     if row['no_checkpoint']:
         print(f"{comp.name}: skipping {len(row['no_checkpoint'])} fixtures without local match checkpoints",flush=True)
@@ -156,11 +175,19 @@ def run_season(args, comp, feeds, clients, report, decisions, save):
         directory.mkdir(parents=True,exist_ok=True)
         if not job_path.exists() or json.loads(job_path.read_text(encoding='utf-8'))!=job:
             atomic_json(job_path,job)
+        targets = row['pending']
+        if report.get('fotmob_pause') or not feeds.get('fotmob'):
+            feeds = dict(feeds, fotmob=[])
+            targets = {mid:needs for mid,needs in targets.items() if needs != ['fotmob_enrichment']}
         runner.run(comp.name,args.season,build_csvs=False,compile_events=False,
-                   schedules=feeds,targets=row['pending'],on_saved=saved)
+                   schedules=feeds,targets=targets,on_saved=saved)
+        if runner.fotmob_pause:
+            report['fotmob_pause'] = f'FotMob deferred (HTTP {runner.fotmob_pause})'
         if runner._sofascore_blocked or any(getattr(c,'requires_manual_attention',False) is True for c in clients.values()):
             raise ProviderError('Provider paused. Check the extension and resume the same command.')
     after = inspect()
+    if not args.maps_only:
+        row['fotmob_pending'] = sum('new' in needs or 'fotmob_enrichment' in needs for needs in after['pending'].values())
     row['remaining'] = after['remaining']
     row['unresolved'] = after['pending']
     row['state'] = 'needs review' if row['remaining'] else 'up to date'
@@ -171,19 +198,41 @@ def collect(args, clients, report, save):
     root = args.data_root
     decisions = CompletionStore(root).snapshot()
     schedules, coverage, blocked = {}, [], {}
+    def progress(event, **info):
+        if event == 'provider_started':
+            report['provider'] = info['provider']
+            print('  Checking', info['provider'], flush=True)
+            save()
+        elif event == 'provider_finished':
+            print(' ', info['provider'], info['status'], info['current_fixtures'], 'fixtures', flush=True)
+            report['provider'] = ''
+            save()
+
     if not args.maps_only:
         for comp in args.fixtures:
             report.update(stage='Refreshing fixtures',current=comp.name)
             save()
             print('Refreshing',comp.name,args.season,flush=True)
-            feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=True,blocked=blocked,active_update=True)
+            feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=True,blocked=blocked,active_update=True,progress=progress)
             coverage.extend(records)
             report['schedule_gaps'].extend(f"{r['competition']} / {r['provider']}" for r in records
                                            if r['status'] not in ('complete','deferred'))
-            if blocked:
+            for record in records:
+                if record['provider'] == 'fotmob':
+                    report.setdefault('fotmob_schedules', {})[comp.name] = {
+                        'status': record['status'], 'fixtures': record['fixtures'], 'source': record['source']}
+                    if args.fotmob == 'local' and record['status'] not in ('complete','deferred'):
+                        print('  Check local FotMob response files for', comp.name, 'league ID', comp.fotmob_id, flush=True)
+            if 'fotmob' in blocked and not report.get('fotmob_pause'):
+                code = re.search(r'\b(401|403|429)\b', blocked['fotmob'])
+                report['fotmob_pause'] = 'FotMob deferred' + (' (HTTP '+code[1]+')' if code else '')
+                print(report['fotmob_pause'], 'Continuing with other providers.', flush=True)
+                save()
+            fatal = set(blocked) - {'fotmob'}
+            if fatal or getattr(clients.get('fotmob'),'requires_manual_attention',False) is True:
                 from .reporting import redact
-                reasons = ', '.join(f'{name} ({redact(error)[:240]})' for name,error in blocked.items())
-                raise ProviderError('Provider paused during fixture refresh: '+reasons)
+                reasons = ', '.join(f'{name} ({redact(blocked[name])[:240]})' for name in sorted(fatal))
+                raise ProviderError('Provider paused during fixture refresh: '+(reasons or 'shared Chrome connection unavailable'))
             if feeds and any(r['provider']=='sofascore' and r['status']=='complete' for r in records):
                 schedules[comp.name] = feeds
         if not schedules:
@@ -255,7 +304,7 @@ def execute(args, clients=None):
     folder.mkdir(parents=True,exist_ok=True)
     with FileLock(str(folder/'update.lock'),timeout=0):
         report = dict(started_at=now(), pack_requested=args.package and not args.preview,season=args.season,spatial=args.spatial,preview=args.preview,
-                      maps_only=args.maps_only,stage='Starting',current='',competitions=[],schedule_gaps=[])
+                      fotmob_mode=args.fotmob,maps_only=args.maps_only,stage='Starting',current='',competitions=[],schedule_gaps=[])
         def save():
             atomic_json(folder/'latest.json',report)
         save()
@@ -267,16 +316,16 @@ def execute(args, clients=None):
                 stack.enter_context(FileLock(str(system_path(root,'.collector.lock')),timeout=0))
                 stack.enter_context(identity_scope(root))
                 if clients is None:
-                    clients = {} if args.maps_only and args.preview else clients_for(stack,root)
+                    clients = {} if args.maps_only and args.preview else clients_for(stack,args)
                 collect(args,clients,report,save)
                 if args.package and not args.preview:
                     package(args,report,save)
-            gaps = bool(report.get('package_failures') or report['schedule_gaps'] or any(r['remaining'] for r in report['competitions'])
+            gaps = bool(report.get('fotmob_pause') or report.get('package_failures') or report['schedule_gaps'] or any(r['remaining'] for r in report['competitions'])
                         or any(report.get(p,{}).get('invalid') for p in ('sofascore','whoscored')))
             report.update(stage='Preview' if args.preview else 'Needs review' if gaps else 'Maps checked' if args.maps_only else 'Up to date',current='')
             if not args.preview and not gaps:
                 atomic_json(folder/'last-success.json',dict(report,finished_at=now()))
-            return 2 if report['schedule_gaps'] or (gaps and not args.preview) else 0
+            return 2 if report.get('fotmob_pause') or report['schedule_gaps'] or (gaps and not args.preview) else 0
         except BaseException as exc:
             from .reporting import redact
             report.update(stage='Paused',error=redact(str(exc))[:500])

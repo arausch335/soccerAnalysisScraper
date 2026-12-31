@@ -204,10 +204,131 @@ def test_fixture_pause_preserves_status_and_redacts_url(tmp_path):
     args = opts(tmp_path, '--preview')
 
     def denied(*args, blocked, **kwargs):
-        blocked['fotmob'] = 'FotMob extension HTTP 403 https://example.com/private'
+        blocked['sofascore'] = 'Sofascore HTTP 403 https://example.com/private'
         return {}, []
 
     with patch.object(catalogue, 'schedules', denied):
-        with pytest.raises(update.ProviderError, match='FotMob extension HTTP 403') as error:
+        with pytest.raises(update.ProviderError, match='Sofascore HTTP 403') as error:
             update.collect(args, {}, {'schedule_gaps': []}, lambda: None)
     assert 'private' not in str(error.value)
+
+
+def test_fotmob_denial_keeps_preview_and_other_feeds(tmp_path):
+    from providers.httpClient import ProviderRequestError
+    args = opts(tmp_path, '--preview')
+    args.start, args.season = 2010, '2010-2011'
+    fot = ScheduleFot()
+    fot.seasons = Mock(side_effect=ProviderRequestError('HTTP 401', status_code=401))
+    clients = dict(sofascore=ScheduleSofa(), fotmob=fot, whoscored=ScheduleWho())
+    assert update.execute(args, clients) == 2
+    report = json.loads((args.data_root/'_system/updates/latest.json').read_text())
+    assert report['stage'] == 'Preview'
+    assert report['schedule_gaps'] == ['Premier League / fotmob']
+    assert report['fotmob_pause'] == 'FotMob deferred (HTTP 401)'
+    assert report['competitions'][0]['finished'] == 1
+
+
+def test_midseason_denial_and_later_backfill(tmp_path):
+    from fixtures.builder import _fotmob_event
+    args = opts(tmp_path, '--no-package')
+    fot = Fot()
+    fot.blocked = True
+    sofa = Sofa()
+    clients = dict(sofascore=sofa, fotmob=fot, whoscored=Mock())
+    feeds = dict(sofascore=[event(1),event(2)],whoscored=[],
+                 fotmob=[_fotmob_event(r,47,2024,False) for r in fot.season_events()])
+    records = [dict(provider=p,competition='Premier League',season=args.season,source='provider_schedule',
+                    error='',status='complete' if v else 'partial',fixtures=len(v)) for p,v in feeds.items()]
+    with patch.object(catalogue,'schedules',return_value=(feeds,records)):
+        assert update.execute(args,clients)==2
+        assert fot.calls == [101] and sofa.calls == [1,2]
+        report = json.loads((args.data_root/'_system/updates/latest.json').read_text())
+        assert report['fotmob_pause'] == 'FotMob deferred (HTTP 403)'
+        assert report['competitions'][0]['fotmob_pending'] == 2
+        fot.blocked = False
+        assert update.execute(args,clients)==2
+        assert fot.calls == [101,101,102] and sofa.calls == [1,2]
+        report = json.loads((args.data_root/'_system/updates/latest.json').read_text())
+        assert report['competitions'][0]['fotmob_pending'] == 0
+
+
+def test_local_fotmob_validates_identity_and_metadata(tmp_path):
+    from tests.test_providers import fot_payload
+    client = update.UpdateFotMob(None,tmp_path,'USA')
+    body = dict(details=dict(id=47),allAvailableSeasons=['2024/2025'],
+                overview=dict(selectedSeason='2024/2025'),fixtures=dict(allMatches=Fot().season_events()))
+    (tmp_path/'league-47.json').write_text(json.dumps(body))
+    assert client.seasons(47) == ['2024/2025']
+    assert len(client.season_events(47,'2024/2025')) == 3
+    with pytest.raises(update.ProviderError):
+        client.season_events(47,'2025/2026')
+    path = tmp_path/'match-101.json'
+    path.write_text(json.dumps(fot_payload()))
+    assert client.match_details(101)['general']['matchId']=='101'
+    for bad in (fot_payload(102), dict(fot_payload(),headers={'cookie':'example'}), {'log':{}}):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(update.ProviderError) as err:
+            client.match_details(101)
+        assert 'example' not in str(err.value)
+    assert client.network_requests == 0
+
+
+def test_online_fotmob_reuses_current_and_checks_other_season(tmp_path):
+    client = Mock()
+    body = dict(allAvailableSeasons=['2024/2025','2023/2024'],overview=dict(selectedSeason='2024/2025'),
+                fixtures=dict(allMatches=Fot().season_events()))
+    client.get.return_value = body
+    fot = update.UpdateFotMob(client,tmp_path,'usa_ca')
+    fot.seasons(47)
+    assert len(fot.season_events(47,'2024/2025'))==3
+    client.get.assert_called_once_with('leagues',dict(id=47,ccode3='USA_CA'))
+    with pytest.raises(update.ProviderError):
+        fot.season_events(47,'2023/2024')
+    assert client.get.call_args.args[1]['season']=='2023/2024'
+
+
+@pytest.mark.parametrize('code',[401,403,429])
+def test_denial_never_switches_transports(tmp_path,code):
+    from providers.httpClient import ProviderRequestError
+    api, extension = Mock(), Mock()
+    api.get.side_effect = ProviderRequestError('denied',status_code=code)
+    client = update.create_fotmob_client(tmp_path,http=api,extension=extension)
+    fot = update.UpdateFotMob(client,tmp_path,'USA')
+    for cid in [47,48]:
+        with pytest.raises(ProviderRequestError):
+            fot.seasons(cid)
+    assert api.get.call_count == 1
+    extension.get.assert_not_called()
+
+
+def test_local_schedule_preview_and_regression(tmp_path):
+    args = opts(tmp_path,'--preview','--fotmob','local')
+    args.start, args.season = 2010, '2010-2011'
+    directory = tmp_path/'imports'
+    directory.mkdir()
+    body = dict(details=dict(id=47), allAvailableSeasons=['2010/2011'],
+                overview=dict(selectedSeason='2010/2011'),
+                fixtures=dict(allMatches=ScheduleFot().season_events(47,'2010/2011')))
+    path = directory/'league-47.json'
+    path.write_text(json.dumps(body))
+    clients = dict(sofascore=ScheduleSofa(), fotmob=update.UpdateFotMob(None,directory,'USA'),
+                   whoscored=ScheduleWho())
+    assert update.execute(args,clients)==0
+    checkpoint = catalogue._checkpoint(args.data_root,'fotmob',args.fixtures[0],2010)
+    original = checkpoint.read_bytes()
+    body['fixtures']['allMatches'][0]['id'] = 1234
+    path.write_text(json.dumps(body))
+    assert update.execute(args,clients)==2
+    assert checkpoint.read_bytes()==original
+
+
+def test_dashboard_local_mode_and_private_log(tmp_path,monkeypatch,capsys):
+    from dashboard.updates import Controls
+    from types import SimpleNamespace
+    control=Controls(SimpleNamespace(root=tmp_path/'data',dataset_root=tmp_path/'dataset'))
+    with patch('dashboard.updates.subprocess.Popen') as popen:
+        control.start(dict(action='preview',competition='',spatial='fast',fotmob='local'))
+        assert popen.call_args.args[0][-3:]==['--fotmob','local','--preview']
+        monkeypatch.setenv('SCRAPER_DASHBOARD_RUN',popen.call_args.kwargs['env']['SCRAPER_DASHBOARD_RUN'])
+        update.bridge_report('http://127.0.0.1:1234/#private')
+        assert 'private' not in capsys.readouterr().out

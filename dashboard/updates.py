@@ -1,5 +1,6 @@
 """Local dashboard controls for the same one-shot update as the CLI."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -50,7 +51,7 @@ class Controls:
                     last_success=read('last-success.json').get('finished_at'), latest=last)
 
     def start(self, value):
-        if not isinstance(value,dict) or set(value)!={'action','competition','spatial'}:
+        if not isinstance(value,dict) or set(value)-{'fotmob'}!={'action','competition','spatial'}:
             raise ValueError('Invalid update request')
         mode, comp, action = value['spatial'],value['competition'],value['action']
         if mode not in ('fast','standard','all') or comp not in ['',*(c.name for c in COMPETITIONS)]:
@@ -59,6 +60,11 @@ class Controls:
             raise ValueError('Choose Standard or All for a map backfill')
         cmd=[sys.executable,'-u',str(config.PROJECT_ROOT/'main.py'),'--update',
              '--data-root',str(self.model.root),'--dataset-root',str(self.model.dataset_root),'--spatial',mode]
+        source = value.get('fotmob', 'online')
+        if source not in ('local', 'online'):
+            raise ValueError('Unknown FotMob source')
+        if source == 'local':
+            cmd.extend(['--fotmob','local'])
         if comp:
             cmd.extend(['--competition',comp])
         if action!='collect':
@@ -68,7 +74,8 @@ class Controls:
                 raise ValueError('An update is already active')
             self.directory.mkdir(parents=True,exist_ok=True)
             with (self.directory/'dashboard.log').open('a',encoding='utf-8') as log:
-                self.child=subprocess.Popen(cmd,cwd=config.PROJECT_ROOT,stdout=log,stderr=subprocess.STDOUT)
+                self.child=subprocess.Popen(cmd,cwd=config.PROJECT_ROOT,stdout=log,stderr=subprocess.STDOUT,
+                                              env=dict(os.environ, SCRAPER_DASHBOARD_RUN='1'))
 
 
 def serve(args):

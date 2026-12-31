@@ -108,6 +108,7 @@ class SeasonRunner:
         if baseline_provider=='sofascore' and not self.spatial_clients:
             raise ValueError('At least one Sofascore spatial client is required')
         self._sofascore_blocked=False
+        self.fotmob_pause=None
         coverage_path=self.directory/'browser_coverage.json'
         self.browser_coverage=json.loads(coverage_path.read_text(encoding='utf-8')) if coverage_path.exists() else {}
         self.capability_path=self.directory/'capabilities.json'
@@ -632,7 +633,11 @@ class SeasonRunner:
                         match.metadata.setdefault('provider_comparisons',{})[provider]=exc.fixture_comparison
                     if isinstance(exc,ProviderRequestError) and exc.status_code in (401,403,429):
                         disabled[provider]=str(exc)
-                        paused_provider=provider
+                        if schedules is not None and provider=='fotmob':
+                            self.fotmob_pause=exc.status_code
+                            self.report(f'FotMob deferred (HTTP {exc.status_code}). Continuing other providers.')
+                        else:
+                            paused_provider=provider
             # An I/O failure propagates; never record an unsaved match as complete.
             if hasattr(sofa,'audit'):
                 match.metadata['collection_transport']={key:value for key,value in sofa.audit.items()

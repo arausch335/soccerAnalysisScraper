@@ -445,7 +445,11 @@ def schedules(root, clients, competition, start, *, offline=False, refresh=False
                                 scope_details['rejected_events']=rejected
                                 raise _PartialSchedule(events,ValueError('; '.join(rejected)))
                         elif provider == 'fotmob':
-                            events, feed_errors = _fotmob_events(client, competition, start,progress=progress,baseline=result['sofascore'],at=at)
+                            previous_finished = {e['id'] for e in events if e['status']['type']=='finished'}
+                            fresh, feed_errors = _fotmob_events(client, competition, start,progress=progress,baseline=result['sofascore'],at=at)
+                            if active_update and previous_finished - {e['id'] for e in fresh if e['status']['type']=='finished'}:
+                                raise ValueError('FotMob refresh lost finished fixtures. Keeping saved schedule.')
+                            events = fresh
                             scope_details=client.fixture_scope
                             if feed_errors:
                                 complete = False

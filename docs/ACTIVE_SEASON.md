@@ -63,3 +63,27 @@ python main.py --update --install-schedule
 ```
 
 This registers or replaces only SoccerAnalysisScraper-CurrentSeason for the signed-in user, using the current interpreter and absolute script path. MSI must be awake and signed in. Chrome may need attention. Run the install command again after changing the time, interpreter or checkout. Setting enabled to false makes scheduled launches exit without collecting. To remove the task, run `python main.py --update --remove-schedule`. Manual updates work whether scheduling is enabled or disabled.
+
+## FotMob sources and recovery
+
+Online updates use the current league response for both season discovery and fixtures when the selected season matches and fixtures are present. Otherwise the collector requests the selected season separately. The default country code is USA. Use `--fotmob-region` or set the local `FOTMOB_REGION` environment variable before launching the dashboard to choose a provider-supported country or regional code. The region controls localization only.
+
+If FotMob returns 401, 403 or 429, updates stop further FotMob requests for that run and respect the existing cooldown. Other providers continue while the shared Chrome connection and Sofascore baseline are available. The dashboard shows unresolved FotMob matches. Exit code 2 and **Needs review** indicate incomplete coverage. Run the same update again when data is available to fill the gaps. A preview checks schedules only.
+
+### Import saved responses
+
+Choose **Local JSON only** under FotMob on the MSI dashboard or pass `--fotmob local`. This switches only FotMob to local files. Other providers still use the network. Use only JSON response bodies you are authorized to use. Do not put browser exports, request headers, session credentials or HAR files in the import directory.
+
+Place files under `data/_system/imports/fotmob/2026-2027/` for this season. Use native FotMob IDs.
+
+- `league-47.json` is the Premier League response with details.id, allAvailableSeasons, overview.selectedSeason and fixtures.allMatches. Provide a separate file per league ID, including supplemental feeds when applicable.
+- `match-123.json` is an example filename for match ID 123. Supply the finished match response with general, header and content including lineups. An existing valid cached match takes precedence.
+
+Run from the scraper root on MSI.
+
+```powershell
+python main.py --update --competition "Premier League" --fotmob local --preview
+python main.py --update --competition "Premier League" --fotmob local
+```
+
+Missing files remain gaps. An earlier saved schedule can still supply fixture IDs. A response for the wrong season or league cannot replace that schedule. Local mode expects one selected edition per league file. Competitions requiring multiple editions may still need online discovery. Use a terminal preview to pair the extension before running from the dashboard. Dashboard-launched updates suppress the connection code in their log.
