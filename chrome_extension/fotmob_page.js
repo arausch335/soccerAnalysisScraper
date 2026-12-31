@@ -206,3 +206,108 @@ export async function collectFotmobSelection(run, start, key, wait = ms => new P
     idSource:observedId ? 'match-page' : 'fixture-link',fixture,views,
     links:[...links.values()],stats:[...stats.values()]}};
 }
+
+
+// One paced command per navigation. Read rendered UI only, including the site's
+// round number (the URL's round parameter is zero based).
+export async function fotmobRoundStep({id,season,country,step,round,total}) {
+  const origin = 'https://www.fotmob.com';
+  const fail = error => ({ok:false,error});
+  if (location.origin !== origin || !/^\d+$/.test(id)) return fail('Wrong FotMob page.');
+  const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible';
+  const find = selector => [...document.querySelectorAll(selector)].filter(visible);
+  const text = e => (e.innerText || '').trim();
+  const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+  const path = url => url.pathname.replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/)/i,'');
+  const result = payload => ({ok:true,status:200,source_url:origin+location.pathname,payload});
+  const clicked = e => { e.click(); return result({moving:true}); };
+  const league = '/leagues/'+id+'/';
+  const denied = () => /access denied|verify you are human|just a moment|too many requests|forbidden|checking your browser/i
+    .test(document.title+'\n'+document.body.innerText.slice(0,1500));
+  const controls = () => {
+    const buttons = find('button[class*="PrevNextButton"]');
+    if (buttons.length !== 2 || buttons[0].parentElement !== buttons[1].parentElement) return null;
+    const container = buttons[0].parentElement;
+    const title = [...container.querySelectorAll('div,span')].reverse().find(e=>visible(e) && /^Round \d+$/i.test(text(e)));
+    return title && {title,number:Number(text(title).split(' ')[1]),next:buttons[1],container};
+  };
+  if (denied()) return fail('FotMob access check. Round collection stopped.');
+  const route = path(location);
+  if (step === 'prepare') {
+    const links = find('a[href]').filter(a=>new URL(a.href).origin === origin);
+    const link = prefix => links.find(a=>path(new URL(a.href)).startsWith(prefix));
+    if (!route.startsWith(league)) {
+      const target = link(league+'overview/');
+      if (target) return clicked(target);
+      const expand = find('button[aria-expanded="false"]').find(e=>text(e) === country || /^All leagues$/i.test(text(e)));
+      if (expand) return clicked(expand);
+      const all = link('/all-leagues');
+      if (all && !route.startsWith('/all-leagues')) return clicked(all);
+      return fail('League link unavailable. Open the league in the connected tab.');
+    }
+    const select = find('select[id^="seasons-dropdown"]')[0];
+    if (!select) return fail('FotMob season selector unavailable.');
+    if (select.value !== season) {
+      if (![...select.options].some(o=>o.value === season)) return fail('Requested season unavailable.');
+      select.value = season;
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      return result({moving:true});
+    }
+    if (!route.startsWith(league+'fixtures/')) {
+      const fixtures = link(league+'fixtures/');
+      return fixtures ? clicked(fixtures) : fail('No Fixtures link.');
+    }
+    const filter = find('button').find(e=>/^By round$/i.test(text(e)));
+    if (!filter) return fail('No By round view.');
+    if (filter.getAttribute('aria-pressed') !== 'true') return clicked(filter);
+    const bar = controls();
+    if (!bar) return fail('No numbered round controls.');
+    bar.title.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}));
+    for (let i=0;i<15;i++) {
+      await pause(100);
+      if (denied()) return fail('FotMob access check.');
+      const options = find('[role="option"]').filter(o=>/^Round \d+$/i.test(text(o)));
+      if (!options.length) continue;
+      if (!options.every((o,j)=>Number(text(o).split(' ')[1]) === j+1)) return fail('Nonsequential rounds.');
+      options[0].click();
+      return result({total:options.length});
+    }
+    return fail('Round menu did not open.');
+  }
+  if (!route.startsWith(league+'fixtures/') || find('select[id^="seasons-dropdown"]')[0]?.value !== season ||
+      !find('button[aria-pressed="true"]').some(e=>/^By round$/i.test(text(e)))) return fail('Fixture view changed.');
+  const bar = controls();
+  if (step === 'next') {
+    if (bar?.number !== round-1 || bar.next.disabled) return fail('Unexpected previous round or disabled arrow.');
+    bar.next.click();
+  } else if (step !== 'read') return fail('Invalid round operation.');
+  let last='', stable=0;
+  for (let i=0;i<40;i++) {
+    await pause(250);
+    if (denied()) return fail('FotMob access check.');
+    if (path(location) !== route || find('select[id^="seasons-dropdown"]')[0]?.value !== season)
+      return fail('FotMob league or season changed.');
+    const active = controls();
+    if (active?.number !== round) continue;
+    const rows = new Map();
+    for (const a of find('a[href*="/matches/"]')) {
+      const url = new URL(a.href);
+      if (url.origin !== origin || !path(url).startsWith('/matches/')) continue;
+      const matchId = url.hash.match(/^#(\d+)$/)?.[1];
+      const label = (a.getAttribute('aria-label') || text(a)).replace(/\s+/g,' ').trim();
+      if (!matchId || !label) return fail('Incomplete match link.');
+      const time = a.querySelector('time[datetime]')?.dateTime;
+      rows.set(matchId,{matchId,label:label.slice(0,150),round,
+        time:time && /T.*(Z|[+-]\d\d:\d\d)$/i.test(time) && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : null});
+    }
+    const fixtures = [...rows.values()];
+    const signature = JSON.stringify(fixtures);
+    stable = signature === last ? stable+1 : 0;
+    last = signature;
+    if (fixtures.length && stable >= 4 && i>=6) {
+      if (active.next.disabled !== (round === total)) return fail('Round menu and last arrow disagree.');
+      return result({season,leagueId:String(id),round,fixtures});
+    }
+  }
+  return fail('Round did not finish loading.');
+}

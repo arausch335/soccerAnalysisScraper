@@ -28,9 +28,11 @@ class ExtensionFotMobClient(FotMobClient):
         if self._closed:raise ProviderError('FotMob extension client is closed')
         params=params or {}
         rules={'playerData':({'id'},{'id'}),'leagues':({'id','ccode3','season'},{'id'}),'matchDetails':({'matchId'},{'matchId'}),'matches':({'date'},{'date'})}
+        if endpoint == 'fixtureRounds':
+            rules[endpoint] = ({'id','country','season','step','round','total'},{'id','season','step'})
         allowed,required=rules.get(endpoint,(set(),{'invalid'}))
         if not required<=set(params) or set(params)-allowed:raise ValueError('Unknown FotMob extension endpoint/parameters')
-        saved=self.cache.read(endpoint,params,'json') if not self.refresh_cache else None
+        saved=self.cache.read(endpoint,params,'json') if endpoint != 'fixtureRounds' and not self.refresh_cache else None
         if saved is not None:
             if saved['status']!=200:raise ProviderRequestError('Saved FotMob HTTP '+str(saved['status']),status_code=saved['status'])
             self.last_transport=saved.get('transport','extension')+'_cache';return saved['payload']
@@ -59,7 +61,8 @@ class ExtensionFotMobClient(FotMobClient):
             raise error
         payload=result.get('payload')
         if not isinstance(payload,dict):raise ProviderError('Invalid FotMob extension response')
-        self.cache.write(endpoint,params,'json',dict(status=200,payload=payload,transport='extension'))
+        if endpoint != 'fixtureRounds':
+            self.cache.write(endpoint,params,'json',dict(status=200,payload=payload,transport='extension'))
         return payload
 
 class FotMobTransport(FotMobClient):

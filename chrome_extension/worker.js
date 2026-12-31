@@ -1,6 +1,6 @@
 import {connectionCode, sofaUrl, matchUrl, matchId, whoUrl, whoEndpoint, fotmobUrl} from './protocol.js';
 import {pageOperation} from './page.js';
-import {fotmobPageOperation} from './fotmob_page.js';
+import {fotmobPageOperation,fotmobRoundStep} from './fotmob_page.js';
 import {whoPageOperation} from './who_page.js';
 
 let polling = false;
@@ -556,6 +556,20 @@ async function waitForProvider(s,accept) {
 }
 export async function executeFotmob(s,args) {
   const initial=await selectedTab(s);
+  if (args.endpoint === 'fixtureRounds') {
+    const params = args.params;
+    if (params.step === 'start') {
+      if (!fotmobUrl(initial.url) || !new URL(initial.url).pathname.includes('/leagues/'+params.id+'/')) {
+        await chrome.tabs.update(s.tabId,{url:'https://www.fotmob.com/'});
+      }
+      await waitForProvider(s,fotmobUrl);
+      return {ok:true,status:200,source_url:'https://www.fotmob.com/',payload:{moving:true}};
+    }
+    if (!fotmobUrl(initial.url)) throw Error('Round collection left FotMob.');
+    await waitForProvider(s,fotmobUrl);
+    const frames=await chrome.scripting.executeScript({target:{tabId:s.tabId},world:'ISOLATED',func:fotmobRoundStep,args:[params]});
+    return frames.find(f=>f.frameId===0)?.result || {ok:false,error:'No FotMob round result.'};
+  }
   if (!['leagues','matchDetails','matches','playerData'].includes(args.endpoint)) throw new Error('Unknown FotMob endpoint.');
   const league = args.endpoint === 'leagues';
   const accepts = url => fotmobUrl(url) && (!league || ['/all-leagues','/all-leagues/'].includes(new URL(url).pathname));

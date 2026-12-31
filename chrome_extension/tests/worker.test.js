@@ -579,3 +579,21 @@ test('league discovery and season requests share the All Leagues tab and report 
     assert.deepEqual(moves,start.endsWith('/all-leagues/') ? [] : ['https://www.fotmob.com/all-leagues']);
   }
 });
+
+
+test('round commands open the selected tab and only inject the isolated round reader',async()=>{
+  let url='https://www.sofascore.com/';
+  chrome.tabs.get=async()=>({id:1,url,status:'complete'});
+  chrome.tabs.update=async(id,change)=>{assert.equal(id,1);url=change.url;};
+  chrome.scripting.executeScript=async request=>{
+    assert.equal(request.world,'ISOLATED');
+    assert.equal(request.func.name,'fotmobRoundStep');
+    assert.equal(request.args[0].step,'prepare');
+    return [{frameId:0,result:{ok:true,status:200,payload:{total:38}}}];
+  };
+  const command=step=>execute({tabId:1},{id:'rounds',action:'fotmob',
+    args:{endpoint:'fixtureRounds',params:{step,id:'47',season:'2026/2027'}}});
+  assert.equal((await command('start')).status,200);
+  assert.equal(url,'https://www.fotmob.com/');
+  assert.equal((await command('prepare')).payload.total,38);
+});

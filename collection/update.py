@@ -12,7 +12,7 @@ from filelock import FileLock, Timeout
 import config
 from concordance.layout import compiled_root
 from fixtures import dataset as catalogue
-from fixtures.fotmob_review import supplement
+from fixtures.fotmob_review import supplement, collect_rounds
 from fixtures.incremental import export_uncontested, without_disputes
 from fixtures.builder import COMPETITIONS as FIXTURES, current_season_start, _slug
 from providers import ProviderError
@@ -37,8 +37,8 @@ def now():
 def options(argv):
     parser = argparse.ArgumentParser(prog='main.py --update', description=__doc__)
     settings = config.UPDATES
-    parser.add_argument('--fotmob', choices=('online','local'), default='online',
-                        help='Use the provider or read response bodies from the season import folder')
+    parser.add_argument('--fotmob', choices=('online','local','rounds'), default='online',
+                        help='Use the provider, local imports, or Chrome matchweek navigation')
     parser.add_argument('--fotmob-review-dir', type=Path,
                         help='Read partial extension fixture exports here instead of the season import folder')
     parser.add_argument('--fotmob-region', type=region, default=os.environ.get('FOTMOB_REGION','USA'))
@@ -60,6 +60,8 @@ def options(argv):
     schedule.add_argument('--remove-schedule',action='store_const',dest='schedule',const='remove')
     schedule.add_argument('--scheduled',action='store_const',dest='schedule',const='run',help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.fotmob == 'rounds' and (args.maps_only or args.schedule or args.dashboard or args.reuse_schedules or args.fotmob_review_dir):
+        parser.error('--fotmob rounds requires a manual fixture refresh with the default season import folder')
     if args.refresh_cooldown and (args.maps_only or args.fotmob!='online' or args.dashboard or args.schedule):
         parser.error('--refresh-cooldown requires a manual online update or preview')
     if args.maps_only and args.spatial=='fast':
@@ -104,6 +106,11 @@ def clients_for(stack, args):
     online = stack.enter_context(create_fotmob_client(root,'fotmob')) if args.fotmob=='online' and not args.maps_only else None
     clients['fotmob'] = UpdateFotMob(online, root/'_system/imports/fotmob'/args.season, args.fotmob_region,
                                      retry_pending=args.refresh_cooldown)
+    if args.fotmob == 'rounds':
+        from providers.transports.fotmob import ExtensionFotMobClient
+        rounds = ExtensionFotMobClient(root, bridge=bridge)
+        stack.callback(rounds.close)
+        clients['fotmob'].round_browser = rounds
     return clients
 
 
@@ -241,7 +248,30 @@ def collect(args, clients, report, save):
             print('Refreshing',comp.name,args.season,flush=True)
             feeds, records = catalogue.schedules(root,clients,comp,args.start,refresh=not args.reuse_schedules,blocked=blocked,active_update=True,progress=progress)
             directory = getattr(args, 'fotmob_review_dir', None) or root/'_system/imports/fotmob'/args.season
-            reader = getattr(clients.get('fotmob'), 'review_event', None) if args.fotmob == 'local' else None
+            if args.fotmob == 'rounds' and comp.fotmob_id and comp.kind == 'league' and 'fotmob' not in blocked:
+                entry = report.setdefault('fotmob_rounds', {}).setdefault(comp.name, {})
+                def round_progress(number, total, count):
+                    entry.update(rounds_read=number, total_rounds=total, fixtures=count)
+                    print(f'  FotMob round {number}/{total} — {count} unique fixtures', flush=True)
+                    save()
+                try:
+                    report['provider'] = 'fotmob'
+                    print('  Opening FotMob matchweeks in Soccer Collector', flush=True)
+                    save()
+                    path = collect_rounds(clients['fotmob'].round_browser, directory, comp, args.season,
+                                          atomic_json, round_progress)
+                    entry['file'] = path.name
+                except (ProviderError, ValueError) as exc:
+                    from .reporting import redact
+                    entry['error'] = redact(str(exc))[:240]
+                    print('  FotMob rounds stopped:', entry['error'], flush=True)
+                    report['schedule_gaps'].append(comp.name+' / FotMob rounds')
+                    if getattr(exc, 'status_code', None) in (401, 403, 429):
+                        blocked['fotmob'] = str(exc)
+                finally:
+                    report['provider'] = ''
+                    save()
+            reader = getattr(clients.get('fotmob'), 'review_event', None) if args.fotmob in ('local','rounds') else None
             review = supplement(directory, comp, args.season, feeds, records, reader)
             if review:
                 report.setdefault('fotmob_reviews', {})[comp.name] = review

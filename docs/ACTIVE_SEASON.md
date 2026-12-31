@@ -107,7 +107,7 @@ Run `python main.py --update --refresh-cooldown --reuse-schedules` for one fresh
 The check keeps normal request spacing, 429 limits and recorded server retry deadlines. Older versions stored only a combined deadline. For legacy 401/403 records with up to 24 hours remaining the command treats that deadline as local. A valid season directory clears the old pause if unchanged. A new denial renews the pause. No request is made if rate-limited or a recorded server deadline is still active. Run manually after stopping any active collector.
 
 
-### FotMob page review (Soccer Collector 0.8.6)
+### FotMob page review (Soccer Collector 0.9.0)
 
 For permitted manual review, open www.fotmob.com in a separate tab and expand **FotMob page review** in the popup. No Python connection is needed. For automatic collection, select a league and click **Auto collect**. Keep the popup open while the extension follows the Fixtures link and saves the rendered group. Select a game in the refreshed dropdown and click **Auto collect** again to save one combined match file. The extension checks the initial page and clicks available Stats, Lineup and Player stats controls. Close the popup to stop. Each capture waits three seconds before checking page readiness. A partial file can still have zero stat rows, especially before kickoff. The extension retains the numeric ID from the selected fixture when the match page drops its fragment. It checks the route and rejects conflicting IDs. A standalone match with no ID must be selected from Fixtures again.
 
@@ -126,3 +126,16 @@ python main.py --update --season 2026-2027 --competition "Premier League" --fotm
 The fotmob_reviews section of latest.json counts known IDs and lists pending IDs. The updater deduplicates overlapping files and rejects wrong-season files and invalid or repeated IDs within a file. Visible labels alone cannot establish a kickoff, team identity or result. A partial export never replaces a schedule or clears a cooldown.
 
 With --fotmob local, a missing or partial domestic league feed can also use finished native match-<id>.json bodies in the normal season import folder. Each addition needs the correct league, a decoded match and a unique finished Sofascore fixture with matching kickoff, score and ordered team names. The normal reconciliation checks still apply. The schedule stays partial. Visible match review files cannot supply native lineups or player statistics. Remove --preview to run collection.
+
+
+### Collect numbered matchweeks with Chrome
+
+For authorized collection, prepare and reload Soccer Collector 0.9.0, then connect the selected Chrome tab with the usual Python connection code. No popup review actions or transfers from Downloads are needed.
+
+```powershell
+python main.py --update --season 2026-2027 --competition "Premier League" --fotmob rounds --preview
+```
+
+This manual mode uses the extension for visible domestic league rounds and local files for native FotMob data. The default online mode is unchanged. An active FotMob cooldown still stops navigation. Keep the selected tab open with FotMob in English. Use a desktop-width window. The worker follows the league and Fixtures links, selects the season, clicks By round, reads the numbered options, selects Round 1 and advances through the remaining rounds. It stops on missing controls, unexpected round changes or duplicate match IDs. Cups and tournaments without numbered league rounds are outside this mode.
+
+The preview writes a checkpoint after each round under data/_system/imports/fotmob/2026-2027. A successful traversal writes fotmob-review-fixtures-47-rounds.json. If stopped, the -rounds-partial.json checkpoint remains available for review. The next run starts at Round 1. The fotmob_rounds entry in latest.json shows progress. Partial exports retain visible labels and IDs, which cannot establish full native match data. The native schedule can still show missing or partial and the command can return 2 after collecting every round. Remove --preview to include the regular match update.
